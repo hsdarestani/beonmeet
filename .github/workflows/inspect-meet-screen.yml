@@ -45,6 +45,8 @@ jobs:
                   page = probe;
                   await page.goto(room, {waitUntil:'domcontentloaded',timeout:14000}).catch(() => {});
                 }
+                await page.waitForFunction(() => document.body && (document.body.innerText.trim().length > 35 || document.querySelector('button,[role=button]')), null, {timeout:11000}).catch(() => {});
+                await new Promise(resolve=>setTimeout(resolve,1800));
                 const facts = await page.evaluate(() => {
                   const body = (document.body?.innerText || '').slice(0,12000);
                   const buttons = [...document.querySelectorAll('button,[role=button]')].filter(el=>el.getClientRects().length);
@@ -59,7 +61,7 @@ jobs:
                     human_check: /verify.*human|unusual traffic|security check|ترافیک غیرعادی/i,
                     app_error: /something went wrong|there was a problem|مشکلی پیش آمد|ein Fehler ist aufgetreten/i,
                   };
-                  return { host:location.hostname, language:document.documentElement.lang, buttonCount:buttons.length, ...Object.fromEntries(Object.entries(tests).map(([k,re])=>[k,re.test(k.endsWith('button')?labels:body)])) };
+                  return { host:location.hostname, path_kind:location.pathname === '/emg-qtge-qcu' ? 'target' : location.pathname === '/' ? 'root' : 'other', body_length:body.length, title_is_meet:/meet/i.test(document.title), offline:/offline|check your connection|network error|connection lost/i.test(body), invalid_code:/check.*(meeting code|link)|invalid|expired|returned to (the )?home|enter (a )?(code|link)|is this the right/i.test(body), meet_home:/new meeting|enter a code or link|video calls and meetings/i.test(body), access_prompt:/microphone|camera/i.test(body), language:document.documentElement.lang, buttonCount:buttons.length, ...Object.fromEntries(Object.entries(tests).map(([k,re])=>[k,re.test(k.endsWith('button')?labels:body)])) };
                 });
                 console.log('MEET_SCREEN', JSON.stringify(facts));
               } finally {
