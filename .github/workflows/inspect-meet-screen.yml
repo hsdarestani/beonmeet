@@ -1,0 +1,71 @@
+name: Identify the reported Meet pre-join screen
+on:
+  push:
+    branches: [ops/inspect-live-meet-20261129]
+    paths: [.github/workflows/inspect-meet-screen.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 2m
+          script: |
+            cd /opt/beonmeet
+            python3 - <<'PY'
+            import json
+            from pathlib import Path
+            p=Path('data/worker-auth-readiness.json')
+            for k,v in json.loads(p.read_text())['workers'].items():
+                print('AUTH_LANE',k.rsplit(':',1)[-1], {f:v.get(f) for f in ('status','reason','running_jobs','last_verified_at')})
+            PY
+            exec 9>>/opt/beonmeet/data/worker-auth-9126.lock
+            flock -w 12 9 || exit 0
+            CAPACITY=$(curl -fsS --max-time 4 http://127.0.0.1:9126/capacity | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("data") or d)["runningJobs"])')
+            docker exec -e LIVE_CAPACITY="$CAPACITY" -i beonmeet-worker-five node - <<'JS'
+            const { chromium } = require('playwright');
+            const { execFileSync } = require('node:child_process');
+            const room = 'https://meet.google.com/emg-qtge-qcu';
+            async function main() {
+              const browser = await chromium.connectOverCDP('http://beonmeet-chrome-single:9223', { timeout: 6000 });
+              let probe;
+              try {
+                const context = browser.contexts()[0];
+                let page = context.pages().find(page => page.url().split('?')[0] === room);
+                if (!page) {
+                  if (process.env.LIVE_CAPACITY !== '0') { console.log('NO_TARGET_TAB'); return; }
+                  probe = await context.newPage();
+                  page = probe;
+                  await page.goto(room, {waitUntil:'domcontentloaded',timeout:14000}).catch(() => {});
+                }
+                const facts = await page.evaluate(() => {
+                  const body = (document.body?.innerText || '').slice(0,12000);
+                  const buttons = [...document.querySelectorAll('button,[role=button]')].filter(el=>el.getClientRects().length);
+                  const labels = buttons.map(el=>[el.innerText,el.getAttribute('aria-label')].filter(Boolean).join(' ')).join('\n');
+                  const tests = {
+                    not_found: /meeting code.*(expired|invalid|exist)|doesn.t exist|meeting not found|جلسه.*(?:پیدا نشد|وجود ندارد)|کد.*نامعتبر|meetingcode nicht/i,
+                    no_permission: /not allowed|not permitted|can.t join|cannot join|access denied|مجاز نیست|نمی‌توانید.*بپیوندید|Zugriff verweigert/i,
+                    waiting: /asked to join|waiting for.*admit|let you in|waiting to join|منتظر.*تأیید/i,
+                    sign_in: /sign in to join|sign into|ورود به سیستم|Anmelden.*teilnehmen/i,
+                    signed_prejoin_button: /join now|jetzt teilnehmen|rejoindre|پیوستن(?: به جلسه| اکنون)?/i,
+                    ask_button: /ask to join|Teilnahme erbitten|درخواست پیوستن/i,
+                    human_check: /verify.*human|unusual traffic|security check|ترافیک غیرعادی/i,
+                    app_error: /something went wrong|there was a problem|مشکلی پیش آمد|ein Fehler ist aufgetreten/i,
+                  };
+                  return { host:location.hostname, language:document.documentElement.lang, buttonCount:buttons.length, ...Object.fromEntries(Object.entries(tests).map(([k,re])=>[k,re.test(k.endsWith('button')?labels:body)])) };
+                });
+                console.log('MEET_SCREEN', JSON.stringify(facts));
+              } finally {
+                if (probe) await probe.close().catch(()=>{});
+                await browser.close().catch(()=>{});
+              }
+            }
+            main().catch(e=>{console.log('SCREEN_DIAGNOSTIC_UNAVAILABLE',e.name);process.exitCode=1;});
+            JS
