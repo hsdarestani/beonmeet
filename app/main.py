@@ -1559,38 +1559,68 @@ async def state_cleanup_loop() -> None:
         await asyncio.sleep(600)
 
 
-def recent_manual_join_inflight(
-    chat_id: int | str,
-    meet_url: str,
-    now: datetime,
-) -> bool:
-    """Prevent parallel Chrome tabs for duplicate manual requests.
-
-    Only recent launch attempts are blocking: old failed worker jobs are
-    recovered by the periodic stale-state cleanup, and must not lock /now
-    forever. Calendar's longer-running protections stay separate.
-    """
+async def manual_join_blocker(chat_id: int | str, meet_url: str) -> str | None:
+    """Release a failed pre-join attempt only when its assigned lane is idle."""
     target = str(chat_id)
-    for item in state.get("join_queue", []):
-        req = item.get("req") or {}
-        if str(req.get("chat_id") or "") == target and str(item.get("meet_url") or "") == meet_url:
-            return True
-    for launched in state.get("launched_events", {}).values():
-        if not isinstance(launched, dict):
-            continue
-        if str(launched.get("chat_id") or "") != target or str(launched.get("meet_url") or "") != meet_url:
-            continue
-        status = str(launched.get("status") or "joining")
-        if status not in {"reserved", "joining", "waiting_for_admission", "remote_claimed", "capturing", "recording"}:
-            continue
-        raw = str(launched.get("launched_at") or "")
-        try:
-            created = isoparse(raw) if raw else None
-        except Exception:
-            created = None
-        if created and timedelta(0) <= now - created < timedelta(minutes=8):
-            return True
-    return False
+    async with shared_chrome_dispatch_lock:
+        for item in state.get("join_queue", []):
+            if str((item.get("req") or {}).get("chat_id")) == target and item.get("meet_url") == meet_url:
+                return "join_already_queued"
+
+        for event_id, job in list(state.get("launched_events", {}).items()):
+            if not isinstance(job, dict) or str(job.get("chat_id")) != target or job.get("meet_url") != meet_url:
+                continue
+            status = job.get("status")
+            if status in {"capturing", "recording", "delivering"}:
+                return "join_capture_in_progress"
+            if status not in {"reserved", "joining", "waiting_for_admission", "remote_claimed"}:
+                continue
+            if status == "reserved" or job.get("recording_started_at"):
+                return "join_already_processing"
+
+            if job.get("dispatch_uncertain"):
+                try:
+                    if datetime.now(timezone.utc) - isoparse(job["launched_at"]) < timedelta(seconds=30):
+                        return "join_already_processing"
+                except (KeyError, TypeError, ValueError):
+                    return "join_already_processing"
+
+            url = job.get("worker_url")
+            if not url:
+                match = re.fullmatch(r"(premium|free)-(\d+)", str(job.get("pool") or ""))
+                if match:
+                    endpoints = PREMIUM_WORKER_URLS if match[1] == "premium" else FREE_WORKER_URLS
+                    index = int(match[2]) - 1
+                    if 0 <= index < len(endpoints):
+                        url = endpoints[index]
+            if url not in {*FREE_WORKER_URLS, *PREMIUM_WORKER_URLS}:
+                return "join_already_processing"
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    response = await client.get(f"{url}/capacity")
+                    response.raise_for_status()
+                    payload = response.json()
+                    idle = (payload.get("data") or payload)["runningJobs"] == 0
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+                idle = False
+
+            if state["launched_events"].get(event_id) is not job or job.get("status") == "failed":
+                continue
+            if job.get("status") in {"capturing", "recording", "delivering"} or job.get("recording_started_at"):
+                return "join_capture_in_progress"
+            if not idle:
+                return "waiting_admission" if job.get("status") == "waiting_for_admission" else "join_already_processing"
+            if event_id in state.get("pending_deliveries", {}) or event_id in state.get("completed_deliveries", {}):
+                return "join_capture_in_progress"
+
+            job["status"] = "failed"
+            state.setdefault("failed_recordings", {}).setdefault(event_id, {
+                "chat_id": target, "meeting_link": meet_url,
+                "failed_at": datetime.now(timezone.utc).isoformat(),
+                "reason": "worker_idle_before_manual_retry", "notified": True,
+            })
+            await save_state()
+    return None
 
 
 def same_meeting_inflight(
@@ -1990,10 +2020,9 @@ async def telegram_loop() -> None:
                 )
                 meet_url = normalize_meet_url(text)
                 if meet_url:
-                    if force_now and recent_manual_join_inflight(
-                        chat_id, meet_url, datetime.now(timezone.utc)
-                    ):
-                        await tg_text(chat_id, t(chat_id, "join_already_processing"))
+                    blocker = await manual_join_blocker(chat_id, meet_url) if force_now else None
+                    if blocker:
+                        await tg_text(chat_id, t(chat_id, blocker))
                         continue
                     if not await _free_recording_allowed(
                         str(chat_id),
