@@ -1,0 +1,72 @@
+name: Inspect recorder lane for the reported join
+on:
+  push:
+    branches: [ops/inspect-live-meet-20261129]
+    paths: [.github/workflows/inspect-meet-lane.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 60s
+          script: |
+            python3 - <<'PY'
+            import collections, json, re, subprocess
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.request import urlopen
+            code = 'emg-qtge-qcu'
+            print('SNAPSHOT', datetime.now(timezone.utc).isoformat())
+            root = Path('/opt/beonmeet')
+            s = json.loads((root/'data/state.json').read_text())
+            hits = set()
+            for bucket in ('launched_events','failed_recordings','pending_deliveries','completed_deliveries'):
+                for k,v in s.get(bucket,{}).items():
+                    if not isinstance(v,dict) or code not in json.dumps(v): continue
+                    hits.add(k)
+                    print('ROOM_STATE', bucket, {f:v.get(f) for f in ('status','pool','launched_at','waiting_since','recording_started_at','idle_observed_at','failed_at') if v.get(f)}, 'worker_idle_without_handoff' if v.get('reason')=='worker_idle_without_handoff' else '')
+            def run(args):
+                p=subprocess.run(args,capture_output=True,text=True,timeout=8)
+                return p.stdout+'\n'+p.stderr if p.returncode==0 else ''
+            signatures={
+                'PREJOIN_CONTROLS_MISSING': r'pre-join controls are not ready|locator.*waitFor.*timeout|prejoin-controls-wait|cannot find.*button',
+                'PREJOIN': r'waiting for google meet pre-join|pre-join detected|prejoin',
+                'GUEST': r'guest pre-join|guest.block|signed.out',
+                'JOIN_BUTTON':r'join button|joinoption|join now|ask to join|join anyway',
+                'HOST_ADMISSION':r'waiting.for.admission|lobby|host.*admit|not admitted',
+                'ACCESS_DENIED':r'access denied|not allowed|request denied|not accepted|not permitted|cannot join|can.t join|could not join',
+                'ACCOUNT':r'accounts.google.com|sign.in required|login required|reauth|identity check',
+                'NAVIGATION':r'page.goto|navigation|net::ERR|page didn.t load',
+                'CDP':r'connectOverCDP|cdp|target closed|target page.*closed|browser.*disconnected|ECONNREFUSED',
+                'RETRY':r'attempt|retry',
+                'ERROR':r'error|exception|failed|timeout',
+                'CAPTURE':r'recording started|capture.*start|joined successfully|in.call',
+            }
+            ps=run(['docker','ps','--format','{{.Names}} {{.Ports}}'])
+            for line in ps.splitlines():
+                if not re.search(r'beonmeet',line,re.I):continue
+                name,_,ports=line.partition(' ')
+                match=re.search(r':(912[46]|913[2-5])->',ports)
+                if not match: continue
+                port=match[1]
+                with urlopen(f'http://127.0.0.1:{port}/capacity',timeout=3) as resp:
+                    capacity=json.load(resp)
+                print('LANE',port,(capacity.get('data') or capacity).get('runningJobs'))
+                logs=run(['docker','logs','--timestamps','--since','45m',name]).splitlines()
+                indexes=[i for i,line in enumerate(logs) if code in line or any(k in line for k in hits)]
+                if not indexes: continue
+                relevant = sorted({j for i in indexes for j in range(max(0,i-5),min(i+11,len(logs)))})
+                for i in relevant[-140:]:
+                    line=logs[i]
+                    tags=[k for k,p in signatures.items() if re.search(p,line,re.I)]
+                    if tags:print('WORKER_TRACE',port,line.split(' ',1)[0][:30],','.join(tags))
+                print('ROOM_MATCHES',port,len(indexes))
+            PY
