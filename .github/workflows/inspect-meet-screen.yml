@@ -43,11 +43,11 @@ jobs:
                   if (process.env.LIVE_CAPACITY !== '0') { console.log('NO_TARGET_TAB'); return; }
                   probe = await context.newPage();
                   page = probe;
-                  await page.goto(room, {waitUntil:'domcontentloaded',timeout:14000}).catch(() => {});
+                  const response = await page.goto(room, {waitUntil:'commit',timeout:12000}).catch(() => null);
+                  console.log('MEET_HTTP',response?.status() ?? 'unavailable');
                 }
-                await page.waitForFunction(() => document.body && (document.body.innerText.trim().length > 35 || document.querySelector('button,[role=button]')), null, {timeout:11000}).catch(() => {});
-                await new Promise(resolve=>setTimeout(resolve,1800));
-                const facts = await page.evaluate(() => {
+                await new Promise(resolve=>setTimeout(resolve,6500));
+                const facts = await Promise.race([page.evaluate(() => {
                   const body = (document.body?.innerText || '').slice(0,12000);
                   const buttons = [...document.querySelectorAll('button,[role=button]')].filter(el=>el.getClientRects().length);
                   const labels = buttons.map(el=>[el.innerText,el.getAttribute('aria-label')].filter(Boolean).join(' ')).join('\n');
@@ -62,12 +62,12 @@ jobs:
                     app_error: /something went wrong|there was a problem|مشکلی پیش آمد|ein Fehler ist aufgetreten/i,
                   };
                   return { host:location.hostname, path_kind:location.pathname === '/emg-qtge-qcu' ? 'target' : location.pathname === '/' ? 'root' : 'other', body_length:body.length, title_is_meet:/meet/i.test(document.title), offline:/offline|check your connection|network error|connection lost/i.test(body), invalid_code:/check.*(meeting code|link)|invalid|expired|returned to (the )?home|enter (a )?(code|link)|is this the right/i.test(body), meet_home:/new meeting|enter a code or link|video calls and meetings/i.test(body), access_prompt:/microphone|camera/i.test(body), language:document.documentElement.lang, buttonCount:buttons.length, ...Object.fromEntries(Object.entries(tests).map(([k,re])=>[k,re.test(k.endsWith('button')?labels:body)])) };
-                });
+                }), new Promise(resolve=>setTimeout(()=>resolve({render_timeout:true}),6000))]);
                 console.log('MEET_SCREEN', JSON.stringify(facts));
               } finally {
                 if (probe) await probe.close().catch(()=>{});
                 await browser.close().catch(()=>{});
               }
             }
-            main().catch(e=>{console.log('SCREEN_DIAGNOSTIC_UNAVAILABLE',e.name);process.exitCode=1;});
+            main().catch(e=>{console.log('SCREEN_DIAGNOSTIC_UNAVAILABLE',e.name, Object.fromEntries(['closed','timeout','navigation','context','ECONN','protocol'].map(k=>[k,String(e.message).toLowerCase().includes(k.toLowerCase())])));process.exitCode=1;});
             JS
