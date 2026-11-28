@@ -1,0 +1,53 @@
+name: Inspect current recording sessions
+on:
+  push:
+    branches: [ops/inspect-live-meet-20261129]
+    paths: [.github/workflows/inspect-live-meet-20261129.yml]
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 60s
+          script: |
+            python3 - <<'PY'
+            import json, re, subprocess
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.request import urlopen
+            target = "emg-qtge-qcu"
+            print("SNAPSHOT_UTC", datetime.now(timezone.utc).isoformat())
+            with urlopen("http://127.0.0.1:8109/health", timeout=8) as response:
+                health = json.load(response)
+            print("COUNTS", {k:v for k,v in health.items() if (k.startswith(("active_", "pending_", "failed_", "authenticated_", "healthy_")) or k in ("ok", "free_queue", "premium_queue","max_concurrent_meetings")) and isinstance(v,(bool,int))})
+            state=json.loads(Path("/opt/beonmeet/data/state.json").read_text())
+            stages = ("joining","reserved","waiting_for_admission","capturing","recording","queued","failed","completed","done","ready","pending","accepted","expired","requeued","retrying","delivered","stopped")
+            signals = ("waiting_for_admission","admission_timeout","join_timeout","host_denied","denied","blocked","guest","auth","disconnect","timeout","capacity","navigation","worker","waiting","recording","capturing","joining","accepted","failed","queue","error","retry","expired","denied","join","not allowed","not admitted","not found","too many","already")
+            ids = set()
+            for group in ("requests","join_queue","launched_events","failed_recordings","pending_deliveries","completed_deliveries"):
+                bucket=state.get(group,{})
+                entries=bucket.items() if isinstance(bucket,dict) else enumerate(bucket)
+                for k,v in entries:
+                    if target not in str(k) and target not in json.dumps(v): continue
+                    if not isinstance(v,dict): continue
+                    st=v.get("status")
+                    print("TARGET",group,"status",st if st in stages else "-", "times",{f:v[f][:35] for f in ("created_at","updated_at","recording_started_at","failed_at","queued_at","accepted_at") if isinstance(v.get(f),str) and re.fullmatch(r"[0-9T:.Z+ -]+",v[f])}, "signals", [s for s in signals if s in " ".join(str(v.get(f,"")) for f in ("reason","error","last_error","failure_reason","detail","message")).lower()])
+                    ids.update(str(v.get(f,"")) for f in ("event_id","request_id","job_id") if len(str(v.get(f,"")))>=8)
+                    if isinstance(k,str) and len(k)>11: ids.add(k)
+            services=subprocess.run(["systemctl","list-units","--type=service","--no-legend","--plain","beonmeet*"],capture_output=True,text=True,timeout=5).stdout
+            units=[line.split()[0] for line in services.splitlines() if line.split()]
+            args=[arg for u in units for arg in ("-u",u)]
+            if args:
+                journal=subprocess.run(["journalctl",*args,"--since","2 hours ago","--no-pager","-o","short-iso"],capture_output=True,text=True,timeout=15).stdout
+                for line in [l for l in journal.splitlines() if target in l or any(i in l for i in ids)][-28:]:
+                    matches=[s for s in signals if s in line.lower()]
+                    if matches: print("LOG_SIGNAL",line.split()[0],matches)
+            PY
