@@ -126,39 +126,68 @@ helpers = {
     node.name: node for node in module.body
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
 }
-node = helpers["recent_manual_join_inflight"]
-env = {"datetime": datetime, "timedelta": timedelta, "timezone": timezone, "isoparse": isoparse, "state": {}}
-exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
-             "app/main.py", "exec"), env)
-recent_manual = env["recent_manual_join_inflight"]
-now = datetime(2026, 11, 21, 10, 50, tzinfo=timezone.utc)
+import asyncio
+import re
+from types import SimpleNamespace
+
+node = helpers["manual_join_blocker"]
+lane = "http://recorder:9000"
+running = 0
+probes = 0
+class CapacityError(Exception):
+    pass
+
+class Capacity:
+    def __init__(self, **kwargs):
+        pass
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        pass
+    async def get(self, url):
+        global probes
+        probes += 1
+        assert url == lane + "/capacity"
+        if running is None:
+            raise CapacityError("offline")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data":{"runningJobs":running}})
+
+async def save():
+    pass
+
+env = {"datetime":datetime,"timezone":timezone,"timedelta":timedelta,"isoparse":isoparse,
+       "state":{},"shared_chrome_dispatch_lock":asyncio.Lock(),"re":re,
+       "FREE_WORKER_URLS":[lane],"PREMIUM_WORKER_URLS":[lane],"save_state":save,
+       "httpx":SimpleNamespace(AsyncClient=Capacity,HTTPError=CapacityError)}
+exec(compile(ast.Module(body=[node],type_ignores=[]),"app/main.py","exec"),env)
 meet = "https://meet.google.com/abc-defg-hij"
-other = "https://meet.google.com/def-ghij-klm"
 
-def seed(status, minutes, meet_url=meet, chat_id="testuser"):
-    env["state"]["launched_events"] = {
-        "evt": {"status": status, "meet_url": meet_url, "chat_id": chat_id,
-                "launched_at": (now - timedelta(minutes=minutes)).isoformat()}
-    }
-    env["state"]["join_queue"] = []
+def seed(status, **extra):
+    job = {"chat_id":"owner","meet_url":meet,"status":status,"worker_url":lane,**extra}
+    env["state"].clear()
+    env["state"]["launched_events"] = {"manual-test":job}
+    return job
 
-for status in ("joining", "waiting_for_admission", "remote_claimed", "recording"):
-    seed(status, 2)
-    assert recent_manual("testuser",meet,now),status
-    seed(status, 9)
-    assert not recent_manual("testuser",meet,now),status
-seed("joining", 2, other)
-assert not recent_manual("testuser",meet,now)
-seed("joining", 2, meet, "somebody-else")
-assert not recent_manual("testuser",meet,now)
-env["state"]["launched_events"] = {}
-env["state"]["join_queue"] = [{
-    "event_id": "queued", "req": {"chat_id": "testuser"}, "meet_url": meet
-}]
-assert recent_manual("testuser",meet,now)
-assert not recent_manual("another-user",meet,now)
+def check(chat="owner"):
+    return asyncio.run(env["manual_join_blocker"](chat,meet))
 
-assert 'if force_now and recent_manual_join_inflight(' in MAIN
+job=seed("joining")
+assert check("other") is None and probes == 0
+assert check() is None and job["status"] == "failed"
+assert env["state"]["failed_recordings"]["manual-test"]["reason"] == "worker_idle_before_manual_retry"
+assert check() is None
+running=1
+assert seed("joining") and check()=="join_already_processing"
+assert seed("waiting_for_admission") and check()=="waiting_admission"
+assert seed("recording") and check()=="join_capture_in_progress"
+assert seed("capturing") and check()=="join_capture_in_progress"
+running=None
+assert seed("joining") and check()=="join_already_processing"
+assert seed("reserved") and check()=="join_already_processing"
+seed("failed")
+env["state"]["join_queue"]=[{"req":{"chat_id":"owner"},"meet_url":meet}]
+assert check()=="join_already_queued"
+assert "await manual_join_blocker(chat_id, meet_url)" in MAIN
 assert '"joining": timedelta(minutes=20)' in MAIN
 assert '"recording": timedelta(hours=6)' in MAIN
 assert I18N.count('"join_already_processing"') == 3
