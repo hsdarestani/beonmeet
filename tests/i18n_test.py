@@ -18,6 +18,9 @@ assert set(MODULE.MENU_LABELS["fa"]) == set(MODULE.MENU_LABELS["en"]) == set(MOD
 for lang in langs:
     assert MODULE.normalize_language(lang) == lang
     assert MODULE.menu(lang)["language"]
+    assert MODULE.BUTTON_ACTIONS[MODULE.menu(lang)["support"]] == "/support"
+    assert MODULE.profile(lang)["commands"]["support"]
+    assert "@beonmeetsupport" in MODULE.tr(lang, "support_message")
     assert MODULE.profile(lang)["commands"]["language"]
     for key, template in MODULE.MESSAGES[lang].items():
         assert isinstance(template, str) and template.strip(), (lang, key)
@@ -41,4 +44,9 @@ assert MODULE.BUTTON_ACTIONS["🇮🇷 فارسی"] == "/setlanguage fa"
 assert MODULE.BUTTON_ACTIONS["🇬🇧 English"] == "/setlanguage en"
 assert MODULE.BUTTON_ACTIONS["🇩🇪 Deutsch"] == "/setlanguage de"
 
+# Support must be available before the pending recording state is consumed.
+source = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+assert 'labels["support"]' in source
+assert '"url": "https://t.me/beonmeetsupport"' in source
+assert source.index('== ["/support"]') < source.index('force_now = text.strip()')
 print("I18N_TEST_PASS")

@@ -18,6 +18,7 @@ MENU_LABELS = {
         "now": "⚡ ورود فوری",
         "auto": "✨📅 همه جلسات",
         "help": "❓ راهنما",
+        "support": "💬 پشتیبانی",
         "language": "🌐 زبان",
         "admin": "⚙️ پنل مدیریت",
         "placeholder": "لینک Google Meet رو بفرست…",
@@ -28,6 +29,7 @@ MENU_LABELS = {
         "now": "⚡ Join now",
         "auto": "✨📅 All meetings",
         "help": "❓ Help",
+        "support": "💬 Support",
         "language": "🌐 Language",
         "admin": "⚙️ Admin panel",
         "placeholder": "Send a Google Meet link…",
@@ -38,6 +40,7 @@ MENU_LABELS = {
         "now": "⚡ Sofort beitreten",
         "auto": "✨📅 Alle Meetings",
         "help": "❓ Hilfe",
+        "support": "💬 Support",
         "language": "🌐 Sprache",
         "admin": "⚙️ Adminbereich",
         "placeholder": "Google Meet Link senden…",
@@ -46,6 +49,7 @@ MENU_LABELS = {
 
 MESSAGES: dict[str, dict[str, str]] = {
     "fa": {
+        "support_message": "برای ارتباط با پشتیبانی BeOnMeet روی دکمه زیر بزن یا به @beonmeetsupport پیام بده.",
         "language_choose": "🌐 زبان ربات رو انتخاب کن. زبان جلسه مستقل از این تنظیمه و به صورت خودکار تشخیص داده می‌شه.",
         "language_changed": "✅ زبان ربات روی فارسی تنظیم شد.",
         "new_prompt": "لینک Google Meet رو همینجا بفرست. اگه جلسه توی کلندر باشه سر وقت وارد می‌شم؛ اگه همین الان شروع شده از «⚡ ورود فوری» استفاده کن.",
@@ -129,6 +133,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "wallet_payment_confirmed": "✅ خرید {hours} ساعت ضبط موفق بود!\n⏱ موجودی کنونی: {balance_hours} ساعت و {balance_minutes} دقیقه.\n\nاعتبار تاریخ انقضا ندارد و هر خرید جدید به موجودی اضافه می‌شود.",
     },
     "en": {
+        "support_message": "Contact BeOnMeet support using the button below or message @beonmeetsupport.",
         "language_choose": "🌐 Choose the bot language. Meeting language is independent and detected automatically.",
         "language_changed": "✅ Bot language changed to English.",
         "new_prompt": "Send the Google Meet link here. If it is on the calendar, I’ll join on time. If it has already started, use “⚡ Join now”.",
@@ -212,6 +217,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "wallet_payment_confirmed": "✅ You bought {hours} recording hours!\n⏱ Current credit: {balance_hours} h {balance_minutes} min.\n\nHours never expire and new purchases are added to your existing balance.",
     },
     "de": {
+        "support_message": "Kontaktiere den BeOnMeet-Support über die Schaltfläche unten oder schreibe an @beonmeetsupport.",
         "language_choose": "🌐 Wähle die Sprache des Bots. Die Sprache des Meetings ist davon unabhängig und wird automatisch erkannt.",
         "language_changed": "✅ Die Bot Sprache wurde auf Deutsch umgestellt.",
         "new_prompt": "Sende den Google Meet Link hier. Wenn der Termin im Kalender steht, trete ich pünktlich bei. Wenn er schon läuft, nutze „⚡ Sofort beitreten“.",
@@ -302,6 +308,7 @@ PROFILE_TEXT = {
         "short": "ضبط Google Meet با ارسال لینک و متن چندزبانه",
         "commands": {
             "start": "راهنمای استفاده",
+            "support": "تیم پشتیبانی",
             "credits": "خرید ساعت ضبط بدون انقضا و مشاهده اعتبار",
             "now": "ورود فوری به جلسه",
             "language": "تغییر زبان",
@@ -313,6 +320,7 @@ PROFILE_TEXT = {
         "short": "Google Meet link recording and multilingual transcripts",
         "commands": {
             "start": "How to use BeOnMeet",
+            "support": "Contact support",
             "credits": "Buy non-expiring recording hours and check balance",
             "now": "Join a meeting now",
             "language": "Change language",
@@ -324,6 +332,7 @@ PROFILE_TEXT = {
         "short": "Google Meet Links aufnehmen und mehrsprachige Transkripte",
         "commands": {
             "start": "BeOnMeet verwenden",
+            "support": "Support kontaktieren",
             "credits": "Aufnahmestunden ohne Ablaufdatum kaufen und Guthaben prüfen",
             "now": "Sofort einem Meeting beitreten",
             "language": "Sprache ändern",
@@ -367,6 +376,7 @@ for _lang, _labels in MENU_LABELS.items():
     BUTTON_ACTIONS[_labels["now"]] = "/now"
     BUTTON_ACTIONS[_labels["auto"]] = "/auto"
     BUTTON_ACTIONS[_labels["help"]] = "/start"
+    BUTTON_ACTIONS[_labels["support"]] = "/support"
     BUTTON_ACTIONS[_labels["language"]] = "/language"
     BUTTON_ACTIONS[_labels["admin"]] = "/admin"
 
