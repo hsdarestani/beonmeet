@@ -326,7 +326,7 @@ def telegram_reply_keyboard(chat_id: int | str) -> dict[str, Any]:
     rows = [
         [{"text": labels["new"]}, {"text": labels["premium"]}],
         [{"text": labels["now"]}, {"text": labels["help"]}],
-        [{"text": labels["language"]}],
+        [{"text": labels["language"]}, {"text": labels["support"]}],
     ]
     if ADMINUSER and str(chat_id) == ADMINUSER:
         rows.append([{"text": labels["admin"]}])
@@ -414,6 +414,7 @@ async def setup_telegram_profile() -> None:
                 {"command": "credits", "description": profile["commands"]["credits"]},
                 {"command": "now", "description": profile["commands"]["now"]},
                 {"command": "language", "description": profile["commands"]["language"]},
+                {"command": "support", "description": profile["commands"]["support"]},
             ]
             await telegram("setMyCommands", {
                 "scope": json.dumps({"type": "all_private_chats"}),
@@ -434,6 +435,7 @@ async def setup_telegram_profile() -> None:
             {"command": "credits", "description": default_profile["commands"]["credits"]},
             {"command": "now", "description": default_profile["commands"]["now"]},
             {"command": "language", "description": default_profile["commands"]["language"]},
+            {"command": "support", "description": default_profile["commands"]["support"]},
         ]
         await telegram("setMyCommands", {
             "scope": json.dumps({"type": "all_private_chats"}),
@@ -451,6 +453,7 @@ async def setup_telegram_profile() -> None:
                     {"command": "credits", "description": profile["commands"]["credits"]},
                     {"command": "now", "description": profile["commands"]["now"]},
                     {"command": "language", "description": profile["commands"]["language"]},
+                    {"command": "support", "description": profile["commands"]["support"]},
                     {"command": "admin", "description": profile["commands"]["admin"]},
                 ]
                 await telegram("setMyCommands", {
@@ -1889,6 +1892,17 @@ async def telegram_loop() -> None:
                         chat_id,
                         t(chat_id, "language_choose"),
                         reply_markup=telegram_language_keyboard(),
+                    )
+                    continue
+
+                if text.strip().lower().split(maxsplit=1)[:1] == ["/support"]:
+                    await tg_text(
+                        chat_id,
+                        t(chat_id, "support_message"),
+                        reply_markup={"inline_keyboard": [[{
+                            "text": i18n_menu(user_language(chat_id))["support"],
+                            "url": "https://t.me/beonmeetsupport",
+                        }]]},
                     )
                     continue
 
