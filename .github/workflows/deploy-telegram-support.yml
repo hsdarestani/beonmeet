@@ -1,0 +1,123 @@
+name: Guarded Telegram support button deployment
+on:
+  push:
+    branches: [ops/deploy-telegram-support-20261130]
+    paths: [.github/workflows/deploy-telegram-support.yml]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m pip install -q python-dateutil
+          python3 -m py_compile app/main.py app/i18n.py
+          python3 tests/auto_calendar_test.py
+          python3 tests/stale_join_status_lifecycle_test.py
+          python3 tests/i18n_test.py
+          python3 tests/concurrent_credit_reservation_test.py
+      - name: Wait for active recordings to finish and deploy the controller
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            git fetch -q origin "2a1bda2714d1ad52203c9e9d33d52a239164ebb8" a58e752a0ae58d028aefc3a2239266a4bbef27bc
+            python3 - "2a1bda2714d1ad52203c9e9d33d52a239164ebb8" <<'PY'
+            import fcntl, json, os, shutil, subprocess, sys, tempfile, time
+            from pathlib import Path
+            from urllib.request import urlopen
+
+            release = sys.argv[1]
+            base = "a58e752a0ae58d028aefc3a2239266a4bbef27bc"
+            paths = (Path("app/main.py"), Path("app/i18n.py"))
+
+            def get(port,path):
+                with urlopen(f"http://127.0.0.1:{port}/{path}",timeout=4) as response:
+                    result = json.load(response)
+                    return result.get("data") or result
+
+            def idle():
+                try:
+                    health = get(8109,"health")
+                    return health["ok"] and not any(health[k] for k in (
+                        "free_queue","premium_queue","active_delivery_jobs","pending_delivery_jobs","active_recording_jobs","pending_transcription_jobs"
+                    )) and all(get(port,"capacity")["runningJobs"] == 0 for port in (9124,9126,9132,9133,9134,9135))
+                except (OSError, ValueError, KeyError):
+                    return False
+
+            with open("/var/lock/pars-vds-bot-deploy.lock","a") as lock:
+                for attempt in range(2):
+                    try:
+                        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        if idle():
+                            break
+                        fcntl.flock(lock,fcntl.LOCK_UN)
+                    if attempt % 4 == 0:
+                        print("Waiting for recorders and deliveries to finish",flush=True)
+                    time.sleep(5)
+                else:
+                    raise SystemExit("Recording or delivery still active; controller was left running")
+
+                backup = Path(tempfile.mkdtemp(prefix=".telegram-support-backup-",dir="."))
+                replacements = {}
+                originals = {}
+                for live in paths:
+                    original = backup / (live.name + ".before")
+                    shutil.copy2(live,original)
+                    originals[live] = original
+                    for ref, label in ((base,"base"),(release,"new")):
+                        (backup/label).write_bytes(subprocess.check_output(["git","show",f"{ref}:{live}"]))
+                    merged = subprocess.check_output(["git","merge-file","-p",str(live),str(backup/"base"),str(backup/"new")])
+                    compile(merged,str(live),"exec")
+                    assert b'beonmeetsupport' in merged, 'Support changes missing'
+                    replacements[live] = merged
+                if not idle():
+                    raise SystemExit("Recorder began work during staging")
+                def replace(live, data):
+                    info = originals[live].stat()
+                    original_owner = live.stat()
+                    with tempfile.NamedTemporaryFile(dir=live.parent,delete=False) as output:
+                        output.write(data)
+                    os.chmod(output.name,info.st_mode & 0o777)
+                    os.chown(output.name,original_owner.st_uid,original_owner.st_gid)
+                    os.replace(output.name,live)
+                changed = []
+                restarted = False
+                try:
+                    for live, data in replacements.items():
+                        replace(live,data)
+                        changed.append(live)
+                    if not idle():
+                        raise RuntimeError("Recorder began work before restart")
+                    restarted = True
+                    subprocess.run(["systemctl","restart","beonmeet-controller"],check=True,timeout=30)
+                    for _ in range(22):
+                        try:
+                            if get(8109,"health")["ok"]:
+                                break
+                        except OSError:
+                            pass
+                        time.sleep(1)
+                    else:
+                        raise RuntimeError("Controller failed health check")
+                except Exception:
+                    for live in changed:
+                        replace(live,originals[live].read_bytes())
+                    if restarted:
+                        subprocess.run(["systemctl","restart","beonmeet-controller"],check=True,timeout=30)
+                    raise
+                assert all(b"beonmeetsupport" in live.read_bytes() for live in paths)
+                print("TELEGRAM_SUPPORT_DEPLOYED",release,flush=True)
+                print("CONTROLLER_HEALTH_OK_WORKERS_NOT_RESTARTED",flush=True)
+            PY
