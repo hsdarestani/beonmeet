@@ -35,7 +35,7 @@ jobs:
             cd /opt/beonmeet
             git fetch -q origin "f89bdbe9c8095fcc8ecbcae96bfc083c47b9508c" 3d6dac355841bc17a4718ab3b5176b4d6e35922d
             python3 - "f89bdbe9c8095fcc8ecbcae96bfc083c47b9508c" <<'PY'
-            import fcntl, json, os, shutil, subprocess, sys, tempfile, time
+            import ast, difflib, fcntl, json, os, shutil, subprocess, sys, tempfile, time
             from pathlib import Path
             from urllib.request import urlopen
 
@@ -56,6 +56,55 @@ jobs:
                     )) and all(get(port,"capacity")["runningJobs"] == 0 for port in (9124,9126,9132,9133,9134,9135))
                 except (OSError, ValueError, KeyError):
                     return False
+
+            def surgical_merge(original, old, new, filename):
+                # Apply only release edits, not a whole-file replacement. Every
+                # change must have a unique exact anchor in the current source.
+                before = old.decode("utf-8").splitlines(keepends=True)
+                after = new.decode("utf-8").splitlines(keepends=True)
+                live = original.decode("utf-8").splitlines(keepends=True)
+                edits = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+                for tag, i, j, k, l in reversed(edits):
+                    if tag == "equal":
+                        continue
+                    target = before[i:j]
+                    left = before[max(0,i-8):i]
+                    right = before[j:j+8]
+                    def context(pos, size):
+                        a = 0
+                        for n in range(1, min(len(left),pos)+1):
+                            if live[pos-n] != left[-n]:
+                                break
+                            a += 1
+                        b = 0
+                        end = pos+size
+                        for n in range(min(len(right),len(live)-end)):
+                            if live[end+n] != right[n]:
+                                break
+                            b += 1
+                        return a,b
+                    candidates = []
+                    for pos in range(len(live)-len(target)+1):
+                        if live[pos:pos+len(target)] != target:
+                            continue
+                        a,b = context(pos,len(target))
+                        # One-sided anchors must contain at least three lines.
+                        if (a and b and a+b >= 3) or max(a,b)>=3:
+                            candidates.append((a+b,min(a,b),pos))
+                    candidates.sort(reverse=True)
+                    if not candidates or (len(candidates)>1 and candidates[0][:2] == candidates[1][:2]):
+                        raise RuntimeError(f"Unresolved release edit in {filename} at base lines {i+1}-{j}: {len(candidates)} candidates")
+                    pos = candidates[0][2]
+                    live[pos:pos+len(target)] = after[k:l]
+                return "".join(live).encode("utf-8")
+
+            def activity_calls(source):
+                tree = ast.parse(source)
+                counts = {}
+                for node in tree.body:
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        counts[node.name] = sum(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id=="activity" for c in ast.walk(node))
+                return counts
 
             with open("/var/lock/pars-vds-bot-deploy.lock","a") as lock:
                 for attempt in range(12):
@@ -82,8 +131,21 @@ jobs:
                     originals[live] = original
                     for ref, label in ((base,"base"),(release,"new")):
                         (backup/label).write_bytes(subprocess.check_output(["git","show",f"{ref}:{live}"]))
-                    merged = subprocess.check_output(["git","merge-file","-p",str(live),str(backup/"base"),str(backup/"new")])
+                    attempt = subprocess.run(["git","merge-file","-p",str(live),str(backup/"base"),str(backup/"new")],stdout=subprocess.PIPE)
+                    if attempt.returncode == 0:
+                        merged = attempt.stdout
+                    elif attempt.returncode > 0:
+                        merged = surgical_merge(original.read_bytes(), (backup/"base").read_bytes(), (backup/"new").read_bytes(), str(live))
+                        print("Applied exact anchored release edits to",live,flush=True)
+                    else:
+                        raise RuntimeError("Merge tool failed")
+                    if live.name == "main.py":
+                        wanted = activity_calls((backup/"new").read_bytes())
+                        actual = activity_calls(merged)
+                        assert all(actual.get(name,0) >= count for name,count in wanted.items() if count), "Missing lifecycle instrumentation"
                     compile(merged,str(live),"exec")
+                    if live.name == "admin_panel.py":
+                        assert b"CREATE TABLE IF NOT EXISTS user_activity" in merged and b"user_activity_rows" in merged
                     assert (b'record_user_activity' in merged and b'activity' in merged), 'Timeline changes missing'
                     replacements[live] = merged
                 if not idle():
