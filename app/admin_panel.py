@@ -299,6 +299,17 @@ def init_db() -> None:
             mode TEXT NOT NULL DEFAULT 'calendar',
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS user_activity (
+            event_key TEXT PRIMARY KEY,
+            telegram_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            meeting_code TEXT NOT NULL DEFAULT '',
+            job_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_activity_user_time ON user_activity(telegram_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_requests_user_time ON meeting_requests(telegram_id, created_at);
         CREATE TABLE IF NOT EXISTS recordings (
             id BIGSERIAL PRIMARY KEY,
             telegram_id TEXT NOT NULL,
@@ -370,7 +381,18 @@ def init_db() -> None:
                 mode TEXT NOT NULL DEFAULT 'calendar',
                 created_at TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS recordings (
+            CREATE TABLE IF NOT EXISTS user_activity (
+            event_key TEXT PRIMARY KEY,
+            telegram_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            meeting_code TEXT NOT NULL DEFAULT '',
+            job_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_activity_user_time ON user_activity(telegram_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_requests_user_time ON meeting_requests(telegram_id, created_at);
+        CREATE TABLE IF NOT EXISTS recordings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 telegram_id TEXT NOT NULL,
                 meet_url TEXT DEFAULT '',
@@ -443,6 +465,98 @@ def touch_user(telegram_id: str, username: str = "", first_name: str = "", last_
                 and not historical and not has_wallet_history(db, str(telegram_id))):
             add_entry(db, str(telegram_id), FREE_TRIAL_MINUTES * 60,
                       f"welcome:v1:{telegram_id}", "trial")
+
+
+
+# Only structured, allowlisted events; never store arbitrary Telegram messages.
+ACTIVITY_LABELS = {
+    "start": "ورود به ربات", "new": "انتخاب ضبط جلسه جدید",
+    "now": "انتخاب ورود فوری", "support": "انتخاب پشتیبانی",
+    "credits": "مشاهده اعتبار / قیمت", "language": "انتخاب زبان",
+    "auto": "انتخاب ضبط خودکار", "link_received": "ارسال لینک جلسه",
+    "blocked": "درخواست پذیرفته نشد", "no_credit": "اعتبار کافی نیست",
+    "calendar_found": "جلسه در تقویم پیدا شد", "calendar_missing": "جلسه در تقویم پیدا نشد",
+    "calendar_error": "خطای بررسی تقویم", "queued": "در صف ضبط",
+    "joining": "در حال تلاش برای ورود", "waiting": "منتظر تأیید میزبان",
+    "capturing": "شروع ضبط؛ دریافت تصویر هنوز تأیید نشده",
+    "recording": "شروع ضبط تأییدشده", "handoff": "فایل ضبط دریافت شد",
+    "failed": "ضبط ناموفق", "expired": "پایان مهلت ورود بدون ضبط",
+    "delivery_failed": "تحویل کامل نشد", "unknown_input": "ورودی نامعتبر یا ناشناخته",
+    "join_progress": "پیام وضعیت ورود", "request": "درخواست ثبت‌شده",
+    "delivered": "فایل تحویل‌شده",
+}
+ACTIVITY_DETAILS = {
+    "now": "ورود فوری", "calendar": "از طریق تقویم", "auto_calendar": "تقویم خودکار",
+    "join_already_queued": "درخواست قبلاً در صف بوده",
+    "join_capture_in_progress": "ضبط یا تحویل در حال انجام است",
+    "join_already_processing": "ورود قبلاً در حال پردازش است",
+    "waiting_admission": "در انتظار پذیرش میزبان",
+    "worker_idle_before_manual_retry": "ورکر پیش از تلاش مجدد بیکار شد",
+    "worker_idle_without_handoff": "ورکر بدون تحویل فایل بیکار شد",
+    "recording_lifecycle_expired": "پایان مهلت چرخه ضبط",
+    "join_connecting": "در حال اتصال",
+    "join_still_unconfirmed": "ورود هنوز تأیید نشده",
+    "join_guest_access_possible": "احتمال محدودیت ورود مهمان (تأیید نشده)",
+    "retry_exhausted": "تلاش‌های تحویل به سقف رسید",
+}
+
+def record_user_activity(telegram_id: str, kind: str, detail: str = "", meet_url: str = "", job_id: str = "", event_key: str = "") -> None:
+    if not telegram_id or kind not in ACTIVITY_LABELS:
+        return
+    # Keep only canonical meeting codes, not URLs with credentials or query strings.
+    import re
+    match = re.fullmatch(r"https://meet\.google\.com/([a-z]{3}-[a-z]{4}-[a-z]{3})/?", str(meet_url or ""))
+    code = match.group(1) if match else ""
+    safe_detail = detail if detail in ACTIVITY_DETAILS else ""
+    try:
+        with _db() as db:
+            db.execute(
+                """INSERT INTO user_activity (event_key, telegram_id, kind, detail, meeting_code, job_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_key) DO NOTHING""",
+                (event_key or secrets.token_hex(16), str(telegram_id), kind, safe_detail, code, str(job_id or "")[:160], utcnow().isoformat()),
+            )
+    except Exception as exc:
+        # Observability must never break bot interactions or recording delivery.
+        print("user activity write failed:", type(exc).__name__, flush=True)
+
+
+def user_activity_rows(db, telegram_id: str, limit: int = 100, offset: int = 0):
+    # Existing requests/recordings are authoritative historical facts; no inferred failures.
+    return db.execute(
+        """SELECT created_at, kind, detail, meeting_code, job_id, source_id
+           FROM (
+             SELECT created_at, kind, detail, meeting_code, job_id, event_key AS source_id
+               FROM user_activity WHERE telegram_id=?
+             UNION ALL
+             SELECT created_at, 'request', mode, meet_url, '', CAST(id AS TEXT)
+               FROM meeting_requests WHERE telegram_id=?
+             UNION ALL
+             SELECT created_at, 'delivered', CAST(duration_seconds AS TEXT), meet_url, '', CAST(id AS TEXT)
+               FROM recordings WHERE telegram_id=?
+           ) AS timeline ORDER BY created_at DESC, kind, source_id DESC LIMIT ? OFFSET ?""",
+        (telegram_id, telegram_id, telegram_id, limit, offset),
+    ).fetchall()
+
+
+def render_user_activity(rows):
+    import re
+    out = []
+    for row in rows:
+        kind = row["kind"]
+        raw = str(row["detail"] or "")
+        detail = ACTIVITY_DETAILS.get(raw, "")
+        if kind == "delivered":
+            try:
+                detail = f"{int(raw) / 60:.1f} دقیقه"
+            except ValueError:
+                detail = ""
+        match = re.fullmatch(r"(?:https://meet\.google\.com/)?([a-z]{3}-[a-z]{4}-[a-z]{3})/?", str(row["meeting_code"] or ""))
+        code = match.group(1) if match else ""
+        color = "#b42318" if kind in {"failed", "expired", "delivery_failed", "blocked", "no_credit", "calendar_error"} else "#137333" if kind in {"recording", "delivered"} else "#586174"
+        label = ACTIVITY_LABELS.get(kind, "رویداد ثبت‌شده")
+        job = str(row["job_id"] or "")
+        out.append(f'<div style="padding:12px 0;border-bottom:1px solid rgba(120,120,120,.2);overflow-wrap:anywhere"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><b style="color:{color}">{_esc(label)}</b><span class="muted">{_esc(_fa_date(row["created_at"]))}</span></div><div class="muted">{_esc(detail)} {("<span dir=ltr>"+_esc(code)+"</span>") if code else ""} {("<small dir=ltr>"+_esc(job)+"</small>") if job else ""}</div></div>')
+    return "".join(out) or '<p class="muted">هنوز فعالیتی ثبت نشده است.</p>'
 
 
 def record_request(telegram_id: str, meet_url: str, mode: str) -> None:
@@ -1391,13 +1505,18 @@ async def users_page(request: Request, q: str = ""):
 
 
 @router.get("/admin/users/{telegram_id}", response_class=HTMLResponse)
-async def user_page(request: Request, telegram_id: str):
+async def user_page(request: Request, telegram_id: str, page: int = 1):
     _require_admin(request)
     with _db() as db:
         u=db.execute("SELECT * FROM users WHERE telegram_id=?", (telegram_id,)).fetchone()
         subs=db.execute("SELECT * FROM subscriptions WHERE telegram_id=? ORDER BY id DESC LIMIT 10", (telegram_id,)).fetchall()
         recs=db.execute("SELECT * FROM recordings WHERE telegram_id=? ORDER BY id DESC LIMIT 10", (telegram_id,)).fetchall()
+        page = max(1, min(page, 100000))
+        activity = user_activity_rows(db, telegram_id, 101, (page - 1) * 100)
     if not u: raise HTTPException(404, "کاربر پیدا نشد")
+    activity_html = render_user_activity(activity[:100])
+    previous = f'<a class="pill" href="?page={page-1}#activity">صفحه جدیدتر</a>' if page > 1 else ""
+    following = f'<a class="pill" href="?page={page+1}#activity">صفحه قدیمی‌تر</a>' if len(activity) > 100 else ""
     active=is_premium(telegram_id)
     wallet=recording_credit_info(telegram_id)
     controller_state = _controller_state()
@@ -1413,6 +1532,10 @@ async def user_page(request: Request, telegram_id: str):
       <div class="card metric"><div class="label">ضبط ها</div><div class="num">{u["total_recordings"]}</div></div>
       <div class="card metric"><div class="label">اولین ورود</div><div class="num" style="font-size:15px">{_fa_date(u["first_seen"])}</div></div>
       <div class="card metric"><div class="label">آخرین فعالیت</div><div class="num" style="font-size:15px">{_fa_date(u["last_seen"])}</div></div>
+    </div>
+    <div class="card section" id="activity"><div class="section-head"><h2>تاریخچه فعالیت کاربر</h2><span class="pill">صفحه {page}</span></div>
+      <p class="muted">درخواست یعنی لینک پذیرفته‌شده یا جلسه ثبت‌شده از تقویم؛ نه کلیک روی دکمه. رویدادهای میانی از زمان فعال‌سازی این قابلیت ثبت می‌شوند. نبود رویداد به معنی خطا نیست.</p>
+      {activity_html}<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">{previous}{following}</div>
     </div>
     <div class="card section google-card">
       <div class="section-head"><h2><span class="google-mark">G</span>Google Calendar و همه جلسات</h2><a class="pill" href="/admin/auto-meetings">نمایش همه اتصال ها</a></div>

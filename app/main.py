@@ -71,6 +71,7 @@ from admin_panel import (
     next_subscription_period,
     record_recording,
     record_request,
+    record_user_activity,
     router as admin_router,
     subscription_info,
     touch_user,
@@ -890,6 +891,7 @@ async def enqueue_meeting(
     })
     await save_state()
 
+    await activity(req["chat_id"], "queued", meet_url=meet_url, job_id=event_id, event_key=f"job:{event_id}:queued")
     if not notify:
         return
 
@@ -1085,6 +1087,7 @@ async def launch_meeting(
         event, req, meet_url, premium
     )
     if launched:
+        await activity(chat_id, "joining", meet_url=meet_url, job_id=event_id, event_key=f"job:{event_id}:joining")
         if notify_start:
             if premium and pool_name.startswith("premium-"):
                 await tg_text(chat_id, t(chat_id, "launch_premium", meet_url=meet_url))
@@ -1156,6 +1159,7 @@ async def join_progress_loop() -> None:
                     "join_slow_notified_at": "join_still_unconfirmed",
                     "join_access_notice_at": "join_guest_access_possible",
                 }[key]
+                await activity(chat_id, "join_progress", message_key, launched.get("meet_url"), event_id, f"job:{event_id}:{message_key}")
                 await tg_text(chat_id, recording_message(t(chat_id, message_key), launched.get("meet_url"), event_id))
                 # The event may be removed by a successful callback while we
                 # awaited Telegram: do not resurrect it.
@@ -1347,6 +1351,7 @@ async def reconcile_recordings_loop() -> None:
                                "failed_at": now.isoformat(), "reason": "worker_idle_without_handoff"}
                     state["failed_recordings"][eid] = failure
                     await save_state()
+                    await activity(job["chat_id"], "failed", "worker_idle_without_handoff", job["meet_url"], eid, f"job:{eid}:failed")
                     print(f"recording terminal failure job={eid} reason=worker_idle_without_handoff", flush=True)
             for eid, failure in list(state["failed_recordings"].items()):
                 if failure.get("notified") or eid in state["pending_deliveries"] or eid in state["completed_deliveries"]:
@@ -1495,8 +1500,11 @@ async def state_cleanup_loop() -> None:
                                 "failed_at": now.isoformat(), "reason": "recording_lifecycle_expired",
                             })
                             launched["status"] = "failed"
+                            await activity(launched.get("chat_id"), "failed", "recording_lifecycle_expired", launched.get("meet_url"), event_id, f"job:{event_id}:failed")
                             changed = True
                         continue
+                    if status in {"joining", "remote_claimed", "waiting_for_admission"} and not launched.get("recording_started_at"):
+                        await activity(launched.get("chat_id"), "expired", meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:expired")
                     launched_events.pop(event_id, None)
                     changed = True
                     # Only unconfirmed, never-recorded joins need a terminal
@@ -1623,6 +1631,7 @@ async def manual_join_blocker(chat_id: int | str, meet_url: str) -> str | None:
                 "reason": "worker_idle_before_manual_retry", "notified": True,
             })
             await save_state()
+            await activity(target, "failed", "worker_idle_before_manual_retry", meet_url, event_id, f"job:{event_id}:failed")
     return None
 
 
@@ -1834,6 +1843,10 @@ def auto_calendar_status_message(chat_id: int | str) -> str:
     return summary
 
 
+async def activity(chat_id, kind, detail="", meet_url="", job_id="", event_key=""):
+    await asyncio.to_thread(record_user_activity, str(chat_id or ""), kind, detail, meet_url, job_id, event_key)
+
+
 async def telegram_loop() -> None:
     while True:
         try:
@@ -1879,6 +1892,14 @@ async def telegram_loop() -> None:
                 mapped_action = BUTTON_ACTIONS.get(text)
                 if mapped_action:
                     text = mapped_action
+
+                command = text.strip().lower().split(maxsplit=1)[0] if text.strip() else ""
+                action = {"/start": "start", "/new": "new", "/now": "now", "/support": "support",
+                          "/credits": "credits", "/balance": "credits", "/plans": "credits",
+                          "/premium": "credits", "/language": "language", "/setlanguage": "language",
+                          "/auto": "auto"}.get(command)
+                if action:
+                    await activity(chat_id, action, event_key=f"tg:{upd['update_id']}:{action}")
 
                 if text.startswith("/setlanguage"):
                     parts = text.split(maxsplit=1)
@@ -2034,8 +2055,10 @@ async def telegram_loop() -> None:
                 )
                 meet_url = normalize_meet_url(text)
                 if meet_url:
+                    await activity(chat_id, "link_received", "now" if force_now else "calendar", meet_url, event_key=f"tg:{upd['update_id']}:link")
                     blocker = await manual_join_blocker(chat_id, meet_url) if force_now else None
                     if blocker:
+                        await activity(chat_id, "blocked", blocker, meet_url, event_key=f"tg:{upd['update_id']}:blocked")
                         await tg_text(chat_id, t(chat_id, blocker))
                         continue
                     if not await _free_recording_allowed(
@@ -2043,6 +2066,7 @@ async def telegram_loop() -> None:
                         include_pending=False,
                         notify=True,
                     ):
+                        await activity(chat_id, "no_credit", meet_url=meet_url, event_key=f"tg:{upd['update_id']}:credit")
                         continue
                     state["requests"][meet_url] = {
                         "chat_id": str(chat_id),
@@ -2090,10 +2114,12 @@ async def telegram_loop() -> None:
                             repr(exc),
                             flush=True,
                         )
+                        await activity(chat_id, "calendar_error", meet_url=meet_url, event_key=f"tg:{upd['update_id']}:calendar_error")
                         await tg_text(chat_id, t(chat_id, "calendar_error"))
                         continue
 
                     if matched_event:
+                        await activity(chat_id, "calendar_found", meet_url=meet_url, event_key=f"tg:{upd['update_id']}:calendar_found")
                         when = fmt_event_time(matched_event)
                         await tg_text(
                             chat_id,
@@ -2123,6 +2149,7 @@ async def telegram_loop() -> None:
                                 meet_url,
                             )
                     else:
+                        await activity(chat_id, "calendar_missing", meet_url=meet_url, event_key=f"tg:{upd['update_id']}:calendar_missing")
                         await tg_text(
                             chat_id,
                             t(
@@ -2133,6 +2160,7 @@ async def telegram_loop() -> None:
                             ),
                         )
                 else:
+                    await activity(chat_id, "unknown_input", event_key=f"tg:{upd['update_id']}:unknown")
                     await tg_text(chat_id, t(chat_id, "send_link"))
         except Exception as exc:
             print("telegram loop error:", repr(exc), flush=True)
@@ -3624,6 +3652,7 @@ async def waiting_for_admission(
         await save_state()
 
     if not already_notified:
+        await activity(chat_id, "waiting", meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:waiting")
         await tg_text(chat_id, recording_message(t(chat_id, "waiting_admission"), launched.get("meet_url"), event_id))
     return {"ok": True}
 
@@ -3667,6 +3696,7 @@ async def recording_started(
         launched["status"] = stage
         launched.setdefault("recording_started_at", datetime.now(timezone.utc).isoformat())
         await save_state()
+        await activity(chat_id, stage, meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:{stage}")
         key = "recording_started" if verified else "capture_unconfirmed"
         asyncio.create_task(notify_capture_progress(chat_id, key, launched.get("meet_url"), event_id))
     return {"ok": True, "recording_limit_seconds": launched.get("reserved_seconds")}
@@ -4202,6 +4232,7 @@ async def accept_recording(data: dict[str, Any], source: Path) -> dict[str, Any]
             launched["status"] = "delivering"
         state["failed_recordings"].pop(event_id, None)
         await save_state()
+        await activity(chat_id, "handoff", meet_url=link, job_id=event_id, event_key=f"job:{event_id}:handoff")
         print(f"recording persisted job={event_id} bytes={destination.stat().st_size}", flush=True)
         return {"ok": True, "pending_id": event_id, "persisted": True}
 
@@ -4255,6 +4286,7 @@ async def delivery_recovery_loop() -> None:
                         if launched:
                             launched["status"] = "failed_delivery"
                         await save_state()
+                        await activity(pending.get("chat_id"), "delivery_failed", "retry_exhausted", pending.get("meeting_link"), pending_id, f"job:{pending_id}:delivery_failed")
                     if not pending.get("recovery_exhausted_notified"):
                         chat_id = str(pending.get("chat_id") or "")
                         if chat_id:
