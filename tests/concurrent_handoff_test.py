@@ -52,7 +52,11 @@ async def test(root):
     def check_path(path):
         assert path.is_relative_to(capture) or path.is_relative_to(spool)
 
-    env = dict(Any=Any, Path=Path, asyncio=asyncio, state=state, HTTPException=HTTPException,
+    activity_events = []
+    async def activity(*args, **kwargs):
+        activity_events.append((args, kwargs))
+
+    env = dict(activity=activity, Any=Any, Path=Path, asyncio=asyncio, state=state, HTTPException=HTTPException,
                normalize_meet_url=lambda x: x, delivery_locks={}, save_state=save_state,
                assert_recording_path=check_path, RECORDING_SPOOL=spool, recording_key=recording_key,
                persist_source=persist_source, datetime=datetime, timezone=timezone, timedelta=timedelta)
@@ -62,6 +66,8 @@ async def test(root):
     request = lambda eid: {"userId": "same-account", "botId": eid, "meetingLink": launched[eid]["meet_url"], "size": sample.stat().st_size}
     results = await asyncio.gather(*(env["accept_recording"](request(eid), sample) for eid in ids))
     assert all(result["persisted"] for result in results)
+    assert len(activity_events) == 5
+    assert all(args[1] == "handoff" for args, kwargs in activity_events)
     assert len(saves[-1]) == 5
     pending = state["pending_deliveries"]
     assert len({job["file_path"] for job in pending.values()}) == 5

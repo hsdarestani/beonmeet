@@ -31,6 +31,7 @@ jobs:
           python3 tests/worker_auth_guard_test.py
           python3 tests/worker_auth_monitor_timing_test.py
           python3 tests/five_isolated_workers_dispatch_test.py
+          python3 tests/user_activity_timeline_test.py
           python3 tests/admin_google_email_test.py
           python3 tests/admin_google_clay_test.py
           python3 tests/cloud_init_render_test.py

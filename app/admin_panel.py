@@ -348,6 +348,7 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen);
         CREATE INDEX IF NOT EXISTS idx_requests_created_at ON meeting_requests(created_at);
         CREATE INDEX IF NOT EXISTS idx_recordings_created_at ON recordings(created_at);
+        CREATE INDEX IF NOT EXISTS idx_recordings_user_time ON recordings(telegram_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_subscriptions_telegram ON subscriptions(telegram_id);
         """
         with _db() as db:
@@ -426,6 +427,7 @@ def init_db() -> None:
             """
         )
     with _db() as db:
+        db.execute("CREATE INDEX IF NOT EXISTS idx_recordings_user_time ON recordings(telegram_id, created_at)")
         create_wallet_schema(db)
     migrate_public_subscriptions_to_wallet()
 
@@ -498,6 +500,7 @@ ACTIVITY_DETAILS = {
     "join_still_unconfirmed": "ورود هنوز تأیید نشده",
     "join_guest_access_possible": "احتمال محدودیت ورود مهمان (تأیید نشده)",
     "retry_exhausted": "تلاش‌های تحویل به سقف رسید",
+    "queue_expired": "زمان جلسه هنگام انتظار در صف به پایان رسید",
 }
 
 def record_user_activity(telegram_id: str, kind: str, detail: str = "", meet_url: str = "", job_id: str = "", event_key: str = "") -> None:
@@ -538,6 +541,11 @@ def user_activity_rows(db, telegram_id: str, limit: int = 100, offset: int = 0):
     ).fetchall()
 
 
+def _activity_timestamp(value):
+    dt = _parse_dt(value)
+    return dt.astimezone().strftime("%Y/%m/%d %H:%M:%S %Z") if dt else "زمان نامشخص"
+
+
 def render_user_activity(rows):
     import re
     out = []
@@ -555,7 +563,7 @@ def render_user_activity(rows):
         color = "#b42318" if kind in {"failed", "expired", "delivery_failed", "blocked", "no_credit", "calendar_error"} else "#137333" if kind in {"recording", "delivered"} else "#586174"
         label = ACTIVITY_LABELS.get(kind, "رویداد ثبت‌شده")
         job = str(row["job_id"] or "")
-        out.append(f'<div style="padding:12px 0;border-bottom:1px solid rgba(120,120,120,.2);overflow-wrap:anywhere"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><b style="color:{color}">{_esc(label)}</b><span class="muted">{_esc(_fa_date(row["created_at"]))}</span></div><div class="muted">{_esc(detail)} {("<span dir=ltr>"+_esc(code)+"</span>") if code else ""} {("<small dir=ltr>"+_esc(job)+"</small>") if job else ""}</div></div>')
+        out.append(f'<div style="padding:12px 0;border-bottom:1px solid rgba(120,120,120,.2);overflow-wrap:anywhere"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><b style="color:{color}">{_esc(label)}</b><span class="muted">{_esc(_activity_timestamp(row["created_at"]))}</span></div><div class="muted">{_esc(detail)} {("<span dir=ltr>"+_esc(code)+"</span>") if code else ""} {("<small dir=ltr>"+_esc(job)+"</small>") if job else ""}</div></div>')
     return "".join(out) or '<p class="muted">هنوز فعالیتی ثبت نشده است.</p>'
 
 

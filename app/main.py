@@ -1251,6 +1251,7 @@ async def queue_loop() -> None:
                             if str(q.get("event_id") or "") != event_id
                         ]
                         await save_state()
+                        await activity(chat_id, "expired", "queue_expired", meet_url, event_id, f"job:{event_id}:expired")
                         await tg_text(chat_id, t(chat_id, "queue_expired"))
                         continue
 
@@ -1281,6 +1282,7 @@ async def queue_loop() -> None:
                             await save_state()
 
                     if launched:
+                        await activity(chat_id, "joining", meet_url=meet_url, job_id=event_id, event_key=f"job:{event_id}:joining")
                         if premium:
                             await tg_text(chat_id, t(chat_id, "premium_ready", meet_url=meet_url))
                         else:
@@ -1503,10 +1505,10 @@ async def state_cleanup_loop() -> None:
                             await activity(launched.get("chat_id"), "failed", "recording_lifecycle_expired", launched.get("meet_url"), event_id, f"job:{event_id}:failed")
                             changed = True
                         continue
-                    if status in {"joining", "remote_claimed", "waiting_for_admission"} and not launched.get("recording_started_at"):
-                        await activity(launched.get("chat_id"), "expired", meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:expired")
                     launched_events.pop(event_id, None)
                     changed = True
+                    if status in {"joining", "remote_claimed", "waiting_for_admission"} and not launched.get("recording_started_at"):
+                        await activity(launched.get("chat_id"), "expired", meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:expired")
                     # Only unconfirmed, never-recorded joins need a terminal
                     # user notice. Preserve legitimate recording/delivery
                     # lifecycles and do not modify the credit ledger.
@@ -2044,6 +2046,7 @@ async def telegram_loop() -> None:
                         include_pending=True,
                         notify=True,
                     ):
+                        await activity(chat_id, "no_credit", event_key=f"tg:{upd['update_id']}:credit")
                         continue
                     state.setdefault("pending_now", {})[str(chat_id)] = True
                     await save_state()
