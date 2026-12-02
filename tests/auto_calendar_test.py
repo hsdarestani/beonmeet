@@ -76,7 +76,7 @@ async def _ignore_text(*args, **kwargs):
     return None
 
 for accepted, busy in ((False, False), (False, True), (True, False)):
-    queued, notifications = [], []
+    queued, notifications, activities = [], [], []
 
     async def dispatch(*args, **kwargs):
         return accepted, busy, "free-1" if accepted else ""
@@ -87,7 +87,11 @@ for accepted, busy in ((False, False), (False, True), (True, False)):
     async def send_text(chat_id, message, **kwargs):
         notifications.append(message)
 
+    async def activity(*args, **kwargs):
+        activities.append((args, kwargs))
+
     env = {
+        "activity": activity,
         "Any": Any,
         "asyncio": asyncio,
         "is_premium": lambda chat_id: False,
@@ -104,6 +108,9 @@ for accepted, busy in ((False, False), (False, True), (True, False)):
         {"id": "manual-regression-test"}, {"chat_id": "1234"}, "https://meet.google.com/abc-defg-hij"
     ))
     assert outcome is accepted
+    assert len(activities) == (1 if accepted else 0)
+    if accepted:
+        assert activities[0][0][1] == "joining"
     assert len(queued) == (0 if accepted else 1), (accepted, busy, queued)
     if not accepted:
         assert queued[0][0][-1] is False
@@ -155,7 +162,7 @@ class Capacity:
 async def save():
     pass
 
-env = {"datetime":datetime,"timezone":timezone,"timedelta":timedelta,"isoparse":isoparse,
+env = {"activity":_ignore_text,"datetime":datetime,"timezone":timezone,"timedelta":timedelta,"isoparse":isoparse,
        "state":{},"shared_chrome_dispatch_lock":asyncio.Lock(),"re":re,
        "FREE_WORKER_URLS":[lane],"PREMIUM_WORKER_URLS":[lane],"save_state":save,
        "httpx":SimpleNamespace(AsyncClient=Capacity,HTTPError=CapacityError)}
