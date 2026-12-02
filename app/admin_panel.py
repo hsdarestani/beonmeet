@@ -476,6 +476,7 @@ ACTIVITY_LABELS = {
     "now": "انتخاب ورود فوری", "support": "انتخاب پشتیبانی",
     "credits": "مشاهده اعتبار / قیمت", "language": "انتخاب زبان",
     "auto": "انتخاب ضبط خودکار", "link_received": "ارسال لینک جلسه",
+    "mode_selected": "انتخاب زمان ضبط",
     "blocked": "درخواست پذیرفته نشد", "no_credit": "اعتبار کافی نیست",
     "calendar_found": "جلسه در تقویم پیدا شد", "calendar_missing": "جلسه در تقویم پیدا نشد",
     "calendar_error": "خطای بررسی تقویم", "queued": "در صف ضبط",

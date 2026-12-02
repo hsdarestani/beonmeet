@@ -326,8 +326,8 @@ def telegram_reply_keyboard(chat_id: int | str) -> dict[str, Any]:
     labels = i18n_menu(user_language(chat_id))
     rows = [
         [{"text": labels["new"]}, {"text": labels["premium"]}],
-        [{"text": labels["now"]}, {"text": labels["help"]}],
-        [{"text": labels["language"]}, {"text": labels["support"]}],
+        [{"text": labels["help"]}, {"text": labels["support"]}],
+        [{"text": labels["language"]}],
     ]
     if ADMINUSER and str(chat_id) == ADMINUSER:
         rows.append([{"text": labels["admin"]}])
@@ -413,7 +413,7 @@ async def setup_telegram_profile() -> None:
             public_commands = [
                 {"command": "start", "description": profile["commands"]["start"]},
                 {"command": "credits", "description": profile["commands"]["credits"]},
-                {"command": "now", "description": profile["commands"]["now"]},
+                {"command": "new", "description": profile["commands"]["new"]},
                 {"command": "language", "description": profile["commands"]["language"]},
                 {"command": "support", "description": profile["commands"]["support"]},
             ]
@@ -434,7 +434,7 @@ async def setup_telegram_profile() -> None:
         default_commands = [
             {"command": "start", "description": default_profile["commands"]["start"]},
             {"command": "credits", "description": default_profile["commands"]["credits"]},
-            {"command": "now", "description": default_profile["commands"]["now"]},
+            {"command": "new", "description": default_profile["commands"]["new"]},
             {"command": "language", "description": default_profile["commands"]["language"]},
             {"command": "support", "description": default_profile["commands"]["support"]},
         ]
@@ -452,7 +452,7 @@ async def setup_telegram_profile() -> None:
                 admin_commands = [
                     {"command": "start", "description": profile["commands"]["start"]},
                     {"command": "credits", "description": profile["commands"]["credits"]},
-                    {"command": "now", "description": profile["commands"]["now"]},
+                    {"command": "new", "description": profile["commands"]["new"]},
                     {"command": "language", "description": profile["commands"]["language"]},
                     {"command": "support", "description": profile["commands"]["support"]},
                     {"command": "admin", "description": profile["commands"]["admin"]},
@@ -1521,6 +1521,11 @@ async def state_cleanup_loop() -> None:
                         if chat_id:
                             expired_unconfirmed_chats.append(chat_id)
 
+            for chat_key, pending in list(state.setdefault("pending_meet_choices", {}).items()):
+                if pending.get("expires", 0) <= time.time():
+                    state["pending_meet_choices"].pop(chat_key, None)
+                    changed = True
+
             free_limit_notified = state.setdefault("free_limit_notified", {})
             for key, raw in list(free_limit_notified.items()):
                 try:
@@ -1849,6 +1854,56 @@ async def activity(chat_id, kind, detail="", meet_url="", job_id="", event_key="
     await asyncio.to_thread(record_user_activity, str(chat_id or ""), kind, detail, meet_url, job_id, event_key)
 
 
+MEET_CHOICE_TTL_SECONDS = 1800
+
+
+def create_meet_choice(chat_id, meet_url):
+    token = secrets.token_hex(8)
+    state.setdefault("pending_meet_choices", {})[str(chat_id)] = {
+        "token": token, "meet_url": meet_url, "expires": time.time() + MEET_CHOICE_TTL_SECONDS,
+    }
+    return token
+
+
+def consume_meet_choice(chat_id, callback_data):
+    parts = str(callback_data or "").split(":")
+    if len(parts) != 3 or parts[0] != "meet" or parts[1] not in {"now", "calendar"}:
+        return None
+    choices = state.setdefault("pending_meet_choices", {})
+    pending = choices.get(str(chat_id))
+    if not pending or pending.get("token") != parts[2]:
+        return None
+    if pending.get("expires", 0) <= time.time():
+        choices.pop(str(chat_id), None)
+        return None
+    link = normalize_meet_url(pending.get("meet_url", ""))
+    choices.pop(str(chat_id), None)
+    if not link:
+        return None
+    return parts[1], link
+
+
+async def answer_meet_callback(callback, message=None):
+    try:
+        data = {"callback_query_id": callback["id"]}
+        if message:
+            data["text"] = message
+        await asyncio.wait_for(telegram("answerCallbackQuery", data), timeout=5)
+    except Exception as exc:
+        print("meet choice callback acknowledgement:", type(exc).__name__, flush=True)
+
+
+async def send_meet_choice(chat_id, meet_url):
+    token = create_meet_choice(chat_id, meet_url)
+    await save_state()
+    await tg_text(chat_id, t(chat_id, "choose_meet_mode", meet_url=meet_url), reply_markup={
+        "inline_keyboard": [
+            [{"text": t(chat_id, "choose_now"), "callback_data": f"meet:now:{token}"}],
+            [{"text": t(chat_id, "choose_calendar"), "callback_data": f"meet:calendar:{token}"}],
+        ]
+    })
+
+
 async def telegram_loop() -> None:
     while True:
         try:
@@ -1860,7 +1915,7 @@ async def telegram_loop() -> None:
                     data={
                         "timeout": 30,
                         "offset": offset,
-                        "allowed_updates": json.dumps(["message"]),
+                        "allowed_updates": json.dumps(["message", "callback_query"]),
                     },
                 )
                 r.raise_for_status()
@@ -1868,13 +1923,40 @@ async def telegram_loop() -> None:
 
             for upd in updates:
                 state["telegram_offset"] = upd["update_id"] + 1
-                msg = upd.get("message") or {}
-                chat = msg.get("chat") or {}
-                from_user = msg.get("from") or {}
-                chat_id = chat.get("id")
-                text = msg.get("text") or msg.get("caption") or ""
-                if not chat_id:
-                    continue
+                callback = upd.get("callback_query")
+                selected_mode = None
+                if callback:
+                    msg = callback.get("message") or {}
+                    chat = msg.get("chat") or {}
+                    from_user = callback.get("from") or {}
+                    chat_id = chat.get("id")
+                    # An inline button is bound to the private chat that received it.
+                    if not chat_id or chat.get("type") != "private" or str(from_user.get("id")) != str(chat_id):
+                        await answer_meet_callback(callback)
+                        continue
+                    selected = consume_meet_choice(chat_id, callback.get("data"))
+                    if not selected:
+                        await answer_meet_callback(callback, t(chat_id, "choice_expired"))
+                        continue
+                    selected_mode, text = selected
+                    state.setdefault("pending_now", {}).pop(str(chat_id), None)
+                    await save_state()
+                    await answer_meet_callback(callback)
+                    try:
+                        await asyncio.wait_for(telegram("editMessageReplyMarkup", {
+                            "chat_id": str(chat_id), "message_id": msg["message_id"],
+                            "reply_markup": json.dumps({"inline_keyboard": []}),
+                        }), timeout=5)
+                    except Exception as exc:
+                        print("meet choice keyboard cleanup:", type(exc).__name__, flush=True)
+                else:
+                    msg = upd.get("message") or {}
+                    chat = msg.get("chat") or {}
+                    from_user = msg.get("from") or {}
+                    chat_id = chat.get("id")
+                    text = msg.get("text") or msg.get("caption") or ""
+                    if not chat_id:
+                        continue
 
                 await asyncio.to_thread(
                     touch_user,
@@ -1930,6 +2012,9 @@ async def telegram_loop() -> None:
                     continue
 
                 if text.startswith("/new"):
+                    state.setdefault("pending_now", {}).pop(str(chat_id), None)
+                    state.setdefault("pending_meet_choices", {}).pop(str(chat_id), None)
+                    await save_state()
                     await tg_text(chat_id, t(chat_id, "new_prompt"), with_menu=True)
                     continue
 
@@ -2053,12 +2138,23 @@ async def telegram_loop() -> None:
                     await tg_text(chat_id, t(chat_id, "now_prompt"), with_menu=True)
                     continue
 
-                force_now = text.strip().lower().startswith("/now") or bool(
-                    state.setdefault("pending_now", {}).pop(str(chat_id), False)
-                )
                 meet_url = normalize_meet_url(text)
+                force_now = text.strip().lower().startswith("/now") or bool(
+                    state.setdefault("pending_now", {}).pop(str(chat_id), False) if meet_url else False
+                )
+                if selected_mode is not None:
+                    force_now = selected_mode == "now"
                 if meet_url:
-                    await activity(chat_id, "link_received", "now" if force_now else "calendar", meet_url, event_key=f"tg:{upd['update_id']}:link")
+                    if selected_mode:
+                        await activity(chat_id, "mode_selected", selected_mode, meet_url, event_key=f"tg:{upd['update_id']}:mode")
+                        await tg_text(chat_id, t(chat_id, "selected_now" if force_now else "selected_calendar"), with_menu=True)
+                    else:
+                        await activity(chat_id, "link_received", "now" if force_now else "", meet_url, event_key=f"tg:{upd['update_id']}:link")
+                        if not force_now:
+                            await send_meet_choice(chat_id, meet_url)
+                            continue
+                        state.setdefault("pending_meet_choices", {}).pop(str(chat_id), None)
+                        await save_state()
                     blocker = await manual_join_blocker(chat_id, meet_url) if force_now else None
                     if blocker:
                         await activity(chat_id, "blocked", blocker, meet_url, event_key=f"tg:{upd['update_id']}:blocked")
