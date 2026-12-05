@@ -1,0 +1,39 @@
+name: Read-only capacity for temporary Esthetic hosting
+on:
+  push:
+    branches: [ops/esthetic-failover-capacity-20261205]
+    paths: ['.github/workflows/esthetic-failover-capacity.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Measure host headroom and recorder use
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          fingerprint: ${{ secrets.SSH_HOST_FINGERPRINT }}
+          timeout: 15s
+          command_timeout: 75s
+          script: |
+            set -eu
+            case " $(hostname -I) " in *' 143.20.60.195 '*) ;; *) echo WRONG_HOST; exit 1 ;; esac
+            date -u; uptime; printf 'CPU_CORES='; nproc; free -m; df -hP / /opt; df -iP /
+            vmstat 1 4
+            printf 'WEB_LISTENERS='; ss -H -ltn '( sport = :80 or sport = :443 )' | wc -l
+            if command -v docker >/dev/null; then timeout 12 docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' | awk '$1 ~ /beonmeet/ {print}' || true; fi
+            python3 - <<'PY'
+            import json
+            import urllib.request
+            fields = ('ok', 'healthy_free_workers', 'authenticated_free_workers', 'max_concurrent_meetings', 'active_meetings', 'active_delivery_jobs', 'pending_delivery_jobs', 'free_queue', 'premium_queue')
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:8109/health', timeout=5) as handle:
+                    health = json.load(handle)
+                print('BEONMEET_CAPACITY', {key: health.get(key) for key in fields if key in health})
+            except (OSError, ValueError):
+                print('BEONMEET_HEALTH_UNAVAILABLE')
+            PY
