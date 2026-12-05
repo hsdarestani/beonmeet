@@ -1,0 +1,282 @@
+name: Guarded recording receipt reconciliation
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-targeted-receipt-reconciliation.yml]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Reconcile the verified recording receipt during a guarded idle window
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 20 9
+            .venv/bin/python - <<'PY'
+            import fcntl
+            import hashlib
+            import json
+            import os
+            import re
+            import shutil
+            import signal
+            import subprocess
+            import sys
+            import tempfile
+            import time
+            from datetime import datetime
+            from pathlib import Path
+            from urllib.request import urlopen
+            
+            root = Path("/opt/beonmeet")
+            target = "95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            protected = root / "data/recovery-preserved" / target
+            service = "beonmeet-controller"
+            timer = "beonmeet-auth-watch.timer"
+            ports = (9124, 9126, 9132, 9133, 9134, 9135)
+            
+            def require(condition, reason):
+                if not condition:
+                    raise RuntimeError(reason)
+            
+            def run(*cmd):
+                return subprocess.check_output(cmd, timeout=30)
+            
+            def fhash(path):
+                with path.open("rb") as stream:
+                    return hashlib.file_digest(stream, "sha256").digest()
+            
+            def digest(text):
+                return hashlib.sha256(text.encode()).hexdigest()
+            
+            def get(port, endpoint):
+                with urlopen(f"http://127.0.0.1:{port}/{endpoint}", timeout=5) as response:
+                    payload = json.load(response)
+                return payload.get("data") or payload
+            
+            def replace(destination, data):
+                fd, name = tempfile.mkstemp(prefix=".receipt-reconcile-", dir=destination.parent)
+                temporary = Path(name)
+                try:
+                    with os.fdopen(fd, "wb") as stream:
+                        info = destination.stat()
+                        os.fchown(stream.fileno(), info.st_uid, info.st_gid)
+                        os.fchmod(stream.fileno(), info.st_mode & 0o777)
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temporary, destination)
+                    dirfd = os.open(destination.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(dirfd)
+                    finally:
+                        os.close(dirfd)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            
+            def main():
+                with (protected / "manual-delivery.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    reconcile()
+            
+            def reconcile():
+                receipt = json.loads((protected / "manual-delivery-receipt.json").read_text())
+                job, user = receipt["job"], str(receipt["chat"])
+                size, duration = receipt["size"], receipt["duration"]
+                require(digest(job) == target, "Receipt job differs")
+                require(digest(user) == "05325972176bfbd728eb7e55b0b9f4e0caf931c901f2255767f1c6bbec7acef8", "Receipt owner differs")
+                require((receipt["message_id"], size, duration) == (1444, 44992232, 2434), "Receipt metadata differs")
+                require(datetime.fromisoformat(receipt["delivered_at"]).utcoffset() is not None, "Receipt timestamp lacks timezone")
+                pid = int(run("systemctl", "show", service, "-p", "MainPID", "--value"))
+                require(pid > 0, "Controller is down")
+                env = dict(os.fsdecode(x).split("=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+                os.environ.update(env)
+                sys.path.insert(0, str(root / "app"))
+                import admin_panel
+                from state_store import STATE_KEY, DurableStateStore
+                state_path = Path(env.get("BEONMEET_DATA_DIR", "/data")) / "state.json"
+                store = DurableStateStore(state_path)
+                readiness = Path(env.get("WORKER_AUTH_STATE_FILE", str(state_path.parent / "worker-auth-readiness.json")))
+                require(readiness.is_file() and readiness.resolve().is_relative_to(root / "data"), "Invalid admissions gate")
+            
+                def load():
+                    disk = json.loads(state_path.read_text())
+                    cache = json.loads(store.redis.get(STATE_KEY))
+                    return max((cache, disk), key=lambda item: int(item.get("_saved_at_ns") or 0))
+            
+                def preflight(expected_active):
+                    health = get(8109, "health")
+                    require(health.get("ok") and health.get("auth_guard_enabled") and health.get("redis_state"), "Controller or guard unhealthy")
+                    fields = ("free_queue", "premium_queue", "active_recording_jobs", "remote_workers")
+                    require(all(health.get(key) == 0 for key in fields), "Unrelated or remote work present")
+                    require(health.get("pending_delivery_jobs") == 1, "Expected exactly one pending delivery")
+                    require(health.get("active_delivery_jobs") == expected_active, "Delivery activity changed")
+                    require(all(int(get(port, "capacity")["runningJobs"]) == 0 for port in ports), "A recorder is busy")
+                    snapshot = load()
+                    require(set(snapshot.get("pending_deliveries", {})) == {job}, "Pending queue must contain only the target")
+                    require(job not in snapshot.get("completed_deliveries", {}), "Target is already complete")
+                    require(not snapshot.get("join_queue") and not snapshot.get("remote_claims"), "Other admissions present")
+                    require(not any(key != job and item.get("status") in {"launching", "joining", "recording", "delivering", "starting"} for key, item in snapshot.get("launched_events", {}).items()), "Other live job present")
+                    return snapshot
+            
+                def target_pending(snapshot):
+                    pending = snapshot["pending_deliveries"][job]
+                    require(pending["event_id"] == job and str(pending["chat_id"]) == user, "Pending identity differs")
+                    require(pending.get("premium") is False and not any(pending.get(key) for key in ("video_delivered", "billing_committed", "terminal_failure")), "Target delivery stage changed")
+                    meeting = re.fullmatch(r"https://meet\.google\.com/([a-z]{3}-[a-z]{4}-[a-z]{3})/?", pending["meeting_link"])
+                    require(meeting is not None and digest(meeting[1]) == "d5d1f3b4df6eb0980026ff18f112a47def03435160f48d23c27c06f6a273920c", "Meeting identity differs")
+                    return pending, "https://meet.google.com/" + meeting[1]
+            
+                def count_rows():
+                    with admin_panel._db() as db:
+                        total = db.execute("SELECT total_recordings FROM users WHERE telegram_id=?", (user,)).fetchone()
+                        rows = db.execute("SELECT * FROM recordings WHERE telegram_id=?", (user,)).fetchall()
+                        ledger = db.execute("SELECT seconds_delta FROM credit_entries WHERE telegram_id=? AND kind='recording'", (user,)).fetchall()
+                        timeline = admin_panel.user_activity_rows(db, user)
+                    require(total is not None, "Receipt user missing from database")
+                    return int(total["total_recordings"]), rows, ledger, timeline
+            
+                active = get(8109, "health").get("active_delivery_jobs")
+                require(active in (0, 1), "Unexpected active delivery count")
+                snapshot = preflight(active)
+                pending, meeting = target_pending(snapshot)
+                source = Path(pending["file_path"])
+                backup = protected / ("recording" + source.suffix)
+                require(source.resolve(strict=True) == source and source.is_file() and backup.is_file(), "Expected preserved source paths")
+                require(source.stat().st_size == backup.stat().st_size == size and fhash(source) == fhash(backup), "Source and protected backup differ")
+                standard = source.with_name(source.stem + "_standard.mp4")
+                filename = pending["filename"]
+                require(Path(filename).name == filename and Path(filename).suffix == source.suffix, "Unexpected recording filename")
+                before, rows, ledger, _ = count_rows()
+                require(before == 0 and not rows and not ledger, "Existing accounting needs separate review")
+            
+                def owns_encode(proc):
+                    try:
+                        cmd = (proc / "cmdline").read_bytes().split(b"\0")
+                        ppid = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+                        return (ppid == pid and cmd and Path(os.fsdecode(cmd[0])).name == "ffmpeg"
+                                and os.fsencode(source) in cmd and os.fsencode(standard) == cmd[-2] and b"libx264" in cmd)
+                    except (OSError, ValueError, IndexError):
+                        return False
+            
+                candidates = [proc for proc in Path("/proc").iterdir() if proc.name.isdigit() and owns_encode(proc)]
+                require(len(candidates) == active, "Cannot identify active delivery exclusively as target FFmpeg")
+                process = candidates[0] if candidates else None
+                procfd = os.pidfd_open(int(process.name)) if process else None
+                old_readiness = readiness.read_bytes()
+                timer_stopped = gated = stopped = suspended = False
+                try:
+                    if process:
+                        require(owns_encode(process), "FFmpeg ownership changed")
+                        signal.pidfd_send_signal(procfd, signal.SIGSTOP)
+                        suspended = True
+                    run("systemctl", "stop", timer)
+                    timer_stopped = True
+                    replace(readiness, b'{"workers":{}}\n')
+                    gated = True
+                    time.sleep(34)
+                    snapshot = preflight(active)
+                    current, current_meeting = target_pending(snapshot)
+                    require(current["file_path"] == str(source) and current["filename"] == filename and current_meeting == meeting, "Target changed during admission drain")
+                    require(int(run("systemctl", "show", service, "-p", "MainPID", "--value")) == pid, "Controller PID changed")
+                    before_stats = admin_panel._stats()[2]
+                    if process:
+                        require(owns_encode(process), "Encoder changed during admission drain")
+                        signal.pidfd_send_signal(procfd, signal.SIGKILL)
+                        suspended = False
+                        print("TARGET_ENCODER_TERMINATED", flush=True)
+                    stopped = True
+                    run("systemctl", "stop", service)
+                    require(int(run("systemctl", "show", service, "-p", "MainPID", "--value")) == 0, "Controller still writing state")
+                    snapshot = load()
+                    require(set(snapshot.get("pending_deliveries", {})) == {job} and not snapshot.get("join_queue"), "Work appeared during shutdown")
+                    pending, _ = target_pending(snapshot)
+                    require(pending["file_path"] == str(source) and pending["filename"] == filename, "Target changed during shutdown")
+                    state_backup = protected / "state-before-manual-reconciliation.json"
+                    with state_backup.open("x") as stream:
+                        json.dump(snapshot, stream)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    # Persist the completion tombstone before touching accounting so a
+                    # crash or restart cannot cause this Telegram document to be resent.
+                    snapshot["completed_deliveries"][job] = {
+                        "chat_id": user, "source_path": str(source), "filename": filename, "meeting_link": meeting,
+                        "completed_at": receipt["delivered_at"], "telegram_message_id": receipt["message_id"],
+                        "manual_delivery": True, "duration": duration, "size": size,
+                    }
+                    snapshot["pending_deliveries"].pop(job)
+                    snapshot["launched_events"].pop(job, None)
+                    snapshot.get("failed_recordings", {}).pop(job, None)
+                    snapshot["_saved_at_ns"] = time.time_ns()
+                    payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode()
+                    replace(state_path, payload)
+                    store.redis.set(STATE_KEY, payload)
+                    require(load()["completed_deliveries"][job]["telegram_message_id"] == 1444, "Completion did not persist")
+            
+                    reserved = pending.get("reserved_seconds")
+                    admin_panel.record_recording(user, meeting, filename, size, duration, reserved)
+                    first_count, first_rows, first_ledger, _ = count_rows()
+                    admin_panel.record_recording(user, meeting, filename, size, duration, reserved)
+                    count, rows, ledger, timeline = count_rows()
+                    require(first_count == count == 1 and len(first_rows) == len(rows) == 1, "Recording count is not exactly one")
+                    require(rows[0]["filename"] == filename and int(rows[0]["size_bytes"]) == size and int(rows[0]["duration_seconds"]) == duration, "Accounting values differ from receipt")
+                    require(len(first_ledger) == len(ledger) <= 1 and [row["seconds_delta"] for row in first_ledger] == [row["seconds_delta"] for row in ledger], "Accounting replay changed wallet")
+                    require(sum(row["kind"] == "delivered" and row["meeting_code"] == meeting for row in timeline) == 1, "Admin timeline missing exact delivery")
+                    require(admin_panel._stats()[2] == before_stats + 1, "Admin total did not increase by exactly one")
+                    require(source.is_file() and backup.is_file(), "Recording copies missing")
+                    print("ACCOUNTING_AND_ADMIN_VERIFIED", "counter", count, "credit_debits", len(ledger), "debited_seconds", -sum(int(row["seconds_delta"]) for row in ledger), flush=True)
+                finally:
+                    try:
+                        if stopped:
+                            run("systemctl", "start", service)
+                    finally:
+                        try:
+                            if gated:
+                                replace(readiness, old_readiness)
+                        finally:
+                            if timer_stopped:
+                                run("systemctl", "start", timer)
+                            if suspended:
+                                try:
+                                    signal.pidfd_send_signal(procfd, signal.SIGCONT)
+                                except ProcessLookupError:
+                                    pass
+                            if procfd is not None:
+                                os.close(procfd)
+                for _ in range(20):
+                    try:
+                        health = get(8109, "health")
+                        if health.get("ok"):
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Controller did not recover")
+                require(health.get("active_delivery_jobs") == health.get("pending_delivery_jobs") == 0, "Delivery queue is not empty after reconciliation")
+                print("TARGET_RECONCILED_CONTROLLER_HEALTHY_QUEUE_EMPTY", flush=True)
+            
+            if __name__ == "__main__":
+                try:
+                    main()
+                except Exception as exc:
+                    # Keep production connection strings and SQL parameters out of public logs.
+                    if isinstance(exc, RuntimeError) and type(exc) is RuntimeError:
+                        print("RECOVERY_STOPPED", str(exc), flush=True)
+                    else:
+                        print("RECOVERY_STOPPED", type(exc).__name__, flush=True)
+                    raise SystemExit(1)
+            PY
