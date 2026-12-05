@@ -130,3 +130,66 @@ assert "if not video_already_delivered:" in MAIN
 assert 'pending_state["video_delivered"] = True' in MAIN
 assert (ROOT / "app" / "i18n.py").read_text(encoding="utf-8").count('"delivery_recovery_exhausted"') == 3
 print("PREMIUM_PENDING_RETRY_AFTER_INFRA_REPAIR_TEST_PASS")
+
+
+# A finalized free recording must be validated and uploaded as-is, with
+# accounting performed only once. This test exercises the real delivery
+# function without Telegram, a production database or FFmpeg.
+import os
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+
+inner = next(n for n in module.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_process_recording_inner")
+
+async def direct_delivery_regression():
+    with tempfile.TemporaryDirectory() as temp:
+        raw = Path(temp) / "capture.webm"
+        raw.write_bytes(b"synthetic recording")
+        events = []
+        pending = {"premium": False, "reserved_seconds": 120}
+        async def save():
+            pass
+        async def notify(*args, **kwargs):
+            events.append("notified")
+        async def upload(recipients, path, filename, premium_at_recording):
+            assert path == raw and filename == "meeting.webm"
+            assert pending["media_verified"]
+            assert not premium_at_recording
+            events.append("uploaded")
+        def verify(path):
+            assert path == raw
+            events.append("verified")
+            return 60
+        def bill(*args):
+            assert args[2] == "meeting.webm" and args[4] == 60
+            events.append("billed")
+        async def forbidden_encode(*args, **kwargs):
+            raise AssertionError("free recordings must not be re-encoded")
+        ns = {
+            "Any": Any, "Path": Path, "asyncio": asyncio, "os": os,
+            "subprocess": subprocess, "datetime": datetime, "timezone": timezone,
+            "state": {"pending_deliveries": {"evt": pending}},
+            "assert_recording_path": lambda path: None,
+            "normalize_meet_url": lambda url: url,
+            "requester_summary": lambda *args: "",
+            "ADMINUSER": "", "t": lambda *args: "notice",
+            "recording_message": lambda *args: "notice",
+            "save_state": save, "tg_text": notify,
+            "MEDIA_SEMAPHORE": asyncio.Semaphore(1),
+            "verified_duration": verify, "run_media_command": forbidden_encode,
+            "send_recording_to_recipients": upload, "record_recording": bill,
+            "PENDING_DELIVERY_MAX_ATTEMPTS": 16, "HTTPException": HttpError,
+        }
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[inner], type_ignores=[])), "app/main.py", "exec"), ns)
+        data = {"userId": "123", "eventId": "evt", "_pending_id": "evt",
+                "filename": "meeting.webm", "meetingLink": "https://meet.google.com/abc-defg-hij"}
+        result = await ns["_process_recording_inner"](data, raw)
+        assert result["ok"] and raw.exists()
+        assert events == ["verified", "notified", "uploaded", "billed"], events
+        assert pending["video_delivered"] and pending["billing_committed"]
+        await ns["_process_recording_inner"](data, raw)
+        assert events == ["verified", "notified", "uploaded", "billed"], events
+
+asyncio.run(direct_delivery_regression())
+print("DIRECT_VERIFIED_FREE_DELIVERY_AND_IDEMPOTENCY_TEST_PASS")

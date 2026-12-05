@@ -3861,28 +3861,10 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
             await save_state()
         delivery_path = raw_path
         delivery_filename = filename
-        free_path: Path | None = None
-
-        if not premium_active:
-            # Large recordings are already transcoded into Telegram-safe MP4 parts
-            # by send_recording_to_recipients(). Avoid a wasteful full-file encode
-            # followed by a second segmented encode.
-            if raw_path.stat().st_size <= 49 * 1024 * 1024:
-                free_path = raw_path.with_name(f"{raw_path.stem}_standard.mp4")
-                await run_media_command(
-                    [
-                        "ffmpeg", "-y", "-threads", "1", "-i", str(raw_path),
-                        "-vf", "scale='min(1280,iw)':-2",
-                        "-c:v", "libx264", "-preset", "veryfast", "-b:v", "1200k",
-                        "-c:a", "aac", "-b:a", "96k", "-threads", "1",
-                        str(free_path),
-                    ],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                delivery_path = free_path
-                delivery_filename = f"{Path(filename).stem}.mp4"
+        # The recorder already produces a finalized capture. Telegram accepts
+        # WebM/MP4 documents directly, and the large-file download path handles
+        # files above the upload limit. Do not spend minutes re-encoding an
+        # otherwise valid recording on the shared controller.
 
         if pending_state is not None and not pending_state.get("media_verified"):
             try:
@@ -3899,6 +3881,17 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
             pending_state["media_verified"] = True
             await save_state()
         video_already_delivered = bool((pending_state or {}).get("video_delivered"))
+        # Preserve the old accounting identity on retries of recordings whose
+        # video was delivered by the previous standard-MP4 implementation.
+        # New deliveries persist their original filename before upload.
+        if pending_state is not None:
+            if "delivery_filename" not in pending_state:
+                if video_already_delivered and not premium_active and raw_path.stat().st_size <= 49 * 1024 * 1024:
+                    pending_state["delivery_filename"] = f"{Path(filename).stem}.mp4"
+                else:
+                    pending_state["delivery_filename"] = filename
+                await save_state()
+            delivery_filename = str(pending_state["delivery_filename"])
 
         if not video_already_delivered:
             if not (pending_state or {}).get("finish_notified"):
@@ -3922,18 +3915,19 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
             # Upstream callbacks sometimes omit duration. Read the real WebM
             # metadata so a missing field cannot silently bypass paid quotas.
             reported_seconds = max(0, int(await asyncio.to_thread(_audio_duration_seconds, raw_path)))
-        await asyncio.to_thread(
-            record_recording,
-            chat_id,
-            meeting_link,
-            delivery_filename,
-            int(delivery_path.stat().st_size),
-            reported_seconds,
-            (pending_state or {}).get("reserved_seconds"),
-        )
-        if pending_state is not None and not pending_state.get("billing_committed"):
-            pending_state["billing_committed"] = True
-            await save_state()
+        if not (pending_state or {}).get("billing_committed"):
+            await asyncio.to_thread(
+                record_recording,
+                chat_id,
+                meeting_link,
+                delivery_filename,
+                int(delivery_path.stat().st_size),
+                reported_seconds,
+                (pending_state or {}).get("reserved_seconds"),
+            )
+            if pending_state is not None:
+                pending_state["billing_committed"] = True
+                await save_state()
 
         if premium_active:
             audio_already_delivered = bool((pending_state or {}).get("audio_delivered"))
@@ -4129,12 +4123,8 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
                     f"audio={audio_delivery_error!r} transcript={transcript_processing_error!r}"
                 )
             if data.get("_media_only") and not transcript_already_delivered:
-                if free_path:
-                    free_path.unlink(missing_ok=True)
                 return {"ok": True, "deferred": True}
 
-        if free_path:
-            free_path.unlink(missing_ok=True)
         return {"ok": True, "admin_copy": bool(ADMINUSER and os.environ.get("SEND_ADMIN_RECORDING_COPIES", "false").lower() in {"1", "true", "yes"}), "premium": premium_active}
     except Exception as exc:
         # Do not tell the user that Telegram delivery failed when the recording
