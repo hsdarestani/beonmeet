@@ -23,43 +23,56 @@ jobs:
             set -eu
             cd /opt/beonmeet
             .venv/bin/python - <<'PY'
-            import hashlib,json,os,subprocess,re,datetime
+            import hashlib, json, os, subprocess
             from pathlib import Path
-            target="95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
-            pid=int(subprocess.check_output(["systemctl","show","beonmeet-controller","-p","MainPID","--value"]).strip())
-            env=dict(x.decode().split("=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
-            state=json.loads((Path(env.get("BEONMEET_DATA_DIR","/opt/beonmeet/data"))/"state.json").read_text())
+            from urllib.request import urlopen
+            target = "95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            root = Path("/opt/beonmeet")
+            receipt = json.loads((root / "data/recovery-preserved" / target / "manual-delivery-receipt.json").read_text())
+            job = receipt["job"]
+            assert hashlib.sha256(job.encode()).hexdigest() == target
+            assert receipt["message_id"] == 1444 and receipt["duration"] == 2434 and receipt["size"] == 44992232
+            print("PROTECTED_RECEIPT_VERIFIED", flush=True)
+            def get(port, endpoint):
+                with urlopen(f"http://127.0.0.1:{port}/{endpoint}", timeout=3) as response:
+                    payload = json.load(response)
+                return payload.get("data") or payload
+            health = get(8109, "health")
+            print("CONTROLLER", {k: health.get(k) for k in ("ok", "auth_guard_enabled", "free_queue", "premium_queue", "active_recording_jobs", "active_delivery_jobs", "pending_delivery_jobs", "redis_state")})
+            for port in (9124, 9126, 9132, 9133, 9134, 9135):
+                try:
+                    cap = get(port, "capacity")
+                    print("LANE", port, "running", int(cap["runningJobs"]))
+                except Exception as exc:
+                    print("LANE", port, type(exc).__name__)
+            pid = int(subprocess.check_output(["systemctl", "show", "beonmeet-controller", "-p", "MainPID", "--value"]))
+            env = dict(os.fsdecode(x).split("=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+            state = json.loads((Path(env.get("BEONMEET_DATA_DIR", str(root / "data"))) / "state.json").read_text())
             try:
                 import redis
-                raw=redis.Redis.from_url(env.get("REDIS_URL","redis://redis:6379/0"),socket_connect_timeout=2,socket_timeout=3).get(env.get("REDIS_STATE_KEY","beonmeet:controller:state"))
+                client = redis.Redis.from_url(env.get("REDIS_URL", "redis://redis:6379/0"), socket_connect_timeout=2, socket_timeout=3)
+                raw = client.get(env.get("REDIS_STATE_KEY", "beonmeet:controller:state"))
                 if raw:
-                    live=json.loads(raw)
-                    if int(live.get("_saved_at_ns",0))>=int(state.get("_saved_at_ns",0)): state=live
-            except Exception: pass
-            key=None
-            for group in ("pending_deliveries","completed_deliveries"):
-                for k,v in state.get(group,{}).items():
-                    if hashlib.sha256(k.encode()).hexdigest()!=target: continue
-                    key=k
-                    print("DIAG_STATE",group,{f:v.get(f) for f in ("attempts","premium","media_verified","video_delivered","updated_at","completed_at","terminal_failure")})
-                    err=str(v.get("last_error") or "").lower()
-                    print("DIAG_ERROR",next((x for x in ("ffmpeg","ffprobe","permission","timeout","telegram","429","413","502","403","400","not found","no playable","connection") if x in err),"other" if err else "none"))
-                    p=Path(v.get("file_path") or v.get("source_path") or "/nonexistent")
-                    standard=p.with_name(p.stem+"_standard.mp4")
-                    print("DIAG_STANDARD_OUTPUT",standard.exists(),standard.stat().st_size if standard.exists() else 0)
-                    for proc in Path("/proc").iterdir():
-                        if not proc.name.isdigit(): continue
-                        try:
-                            cmd=(proc/"cmdline").read_bytes().split(b"\0")
-                            if not cmd or Path(os.fsdecode(cmd[0])).name not in ("ffmpeg","ffprobe"): continue
-                            if not any(os.fsdecode(a) in (str(p),str(standard)) for a in cmd): continue
-                            print("DIAG_ACTIVE_MEDIA_PROCESS",Path(os.fsdecode(cmd[0])).name,"reencode",b"libx264" in cmd)
-                        except OSError: pass
-            if key:
-                logs=subprocess.run(["journalctl","-u","beonmeet-controller","--since","2026-12-05 19:25:00 UTC","--no-pager","-o","short-iso"],capture_output=True,text=True,timeout=15).stdout.splitlines()
-                for line in logs:
-                    if key not in line: continue
-                    lower=line.lower()
-                    tags=[name for name,pattern in (("persisted","recording persisted"),("retry","retrying pending delivery"),("recovery_error","pending delivery recovery error"),("delivery_error","delivery error"),("ffmpeg","ffmpeg"),("timeout","timeout"),("permission","permission")) if pattern in lower]
-                    if tags: print("DIAG_JOB_LOG",line.split(" ",1)[0],",".join(tags))
+                    live = json.loads(raw)
+                    if int(live.get("_saved_at_ns", 0)) >= int(state.get("_saved_at_ns", 0)):
+                        state = live
+            except Exception as exc:
+                print("REDIS_READ", type(exc).__name__)
+            pending = state.get("pending_deliveries", {}).get(job)
+            completed = state.get("completed_deliveries", {}).get(job)
+            print("TARGET_STATE", bool(completed), {k: pending.get(k) for k in ("attempts", "premium", "video_delivered", "billing_committed", "terminal_failure")} if pending else None)
+            if pending:
+                assert str(pending["chat_id"]) == str(receipt["chat"])
+                source = Path(pending["file_path"])
+                standard = source.with_name(source.stem + "_standard.mp4")
+                print("TARGET_SOURCE_AND_BACKUP_PRESENT", source.is_file(), (root / "data/recovery-preserved" / target / ("recording" + source.suffix)).is_file())
+                for proc in Path("/proc").iterdir():
+                    if not proc.name.isdigit():
+                        continue
+                    try:
+                        cmd = (proc / "cmdline").read_bytes().split(b"\0")
+                    except OSError:
+                        continue
+                    if cmd and Path(os.fsdecode(cmd[0])).name == "ffmpeg" and os.fsencode(source) in cmd and os.fsencode(standard) in cmd and b"libx264" in cmd:
+                        print("TARGET_STANDARD_ENCODE_RUNNING", flush=True)
             PY
