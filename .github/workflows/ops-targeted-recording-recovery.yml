@@ -1,0 +1,73 @@
+name: Targeted recording preservation and delivery status
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-targeted-recording-recovery.yml]
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Preserve exact pending recording and report sanitized delivery state
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            .venv/bin/python - <<'PY'
+            import hashlib, json, os, shutil, subprocess
+            from pathlib import Path
+            target = "95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            pid = int(subprocess.check_output(["systemctl","show","beonmeet-controller","-p","MainPID","--value"]).strip())
+            assert pid > 0
+            env = dict(x.decode().split("=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+            state_path = Path(env.get("BEONMEET_DATA_DIR","/opt/beonmeet/data")) / "state.json"
+            state = json.loads(state_path.read_text())
+            try:
+                import redis
+                client = redis.Redis.from_url(env.get("REDIS_URL","redis://redis:6379/0"),socket_connect_timeout=2,socket_timeout=3)
+                raw = client.get(env.get("REDIS_STATE_KEY","beonmeet:controller:state"))
+                if raw:
+                    live = json.loads(raw)
+                    if int(live.get("_saved_at_ns",0)) >= int(state.get("_saved_at_ns",0)):
+                        state = live
+            except Exception:
+                print("REDIS_UNAVAILABLE_USING_DURABLE_MIRROR")
+            def match(key):
+                return hashlib.sha256(key.encode()).hexdigest() == target
+            completed = next((v for k,v in state.get("completed_deliveries",{}).items() if match(k)),None)
+            if completed and completed.get("completed_at"):
+                print("VERIFIED_COMPLETED_DELIVERY_RECEIPT", completed["completed_at"])
+                raise SystemExit(0)
+            pending = next((v for k,v in state.get("pending_deliveries",{}).items() if match(k)),None)
+            if not pending:
+                print("NO_EXACT_PENDING_OR_COMPLETED_RECORD")
+                raise SystemExit(1)
+            p = Path(pending["file_path"]).resolve(strict=True)
+            assert p.is_file()
+            backup = Path("/opt/beonmeet/data/recovery-preserved") / target
+            backup.mkdir(parents=True,exist_ok=True,mode=0o700)
+            dest = backup / ("recording" + p.suffix)
+            if not dest.exists():
+                try:
+                    os.link(p,dest)
+                except OSError:
+                    tmp = dest.with_suffix(dest.suffix+".tmp")
+                    shutil.copy2(p,tmp)
+                    os.chmod(tmp,0o600)
+                    tmp.replace(dest)
+            assert dest.stat().st_size == p.stat().st_size
+            print("RECORDING_PRESERVED",dest.stat().st_size)
+            print("DELIVERY_STATUS", {k:pending.get(k) for k in ("attempts","terminal_failure","video_delivered","billing_committed","media_verified","updated_at","duration","media_complete")})
+            err = str(pending.get("last_error","")).lower()
+            print("ERROR_CLASS", next((x for x in ("permission","ffmpeg","ffprobe","timeout","telegram","429","413","502","403","400","not found","no playable","connection") if x in err),"other" if err else "none"))
+            PY
