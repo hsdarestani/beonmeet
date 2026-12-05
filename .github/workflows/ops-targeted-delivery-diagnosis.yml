@@ -1,0 +1,65 @@
+name: Targeted delivery diagnosis
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-targeted-delivery-diagnosis.yml]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Inspect exact delivery stage without exposing user data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 60s
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            .venv/bin/python - <<'PY'
+            import hashlib,json,os,subprocess,re,datetime
+            from pathlib import Path
+            target="95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            pid=int(subprocess.check_output(["systemctl","show","beonmeet-controller","-p","MainPID","--value"]).strip())
+            env=dict(x.decode().split("=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+            state=json.loads((Path(env.get("BEONMEET_DATA_DIR","/opt/beonmeet/data"))/"state.json").read_text())
+            try:
+                import redis
+                raw=redis.Redis.from_url(env.get("REDIS_URL","redis://redis:6379/0"),socket_connect_timeout=2,socket_timeout=3).get(env.get("REDIS_STATE_KEY","beonmeet:controller:state"))
+                if raw:
+                    live=json.loads(raw)
+                    if int(live.get("_saved_at_ns",0))>=int(state.get("_saved_at_ns",0)): state=live
+            except Exception: pass
+            key=None
+            for group in ("pending_deliveries","completed_deliveries"):
+                for k,v in state.get(group,{}).items():
+                    if hashlib.sha256(k.encode()).hexdigest()!=target: continue
+                    key=k
+                    print("DIAG_STATE",group,{f:v.get(f) for f in ("attempts","premium","media_verified","video_delivered","updated_at","completed_at","terminal_failure")})
+                    err=str(v.get("last_error") or "").lower()
+                    print("DIAG_ERROR",next((x for x in ("ffmpeg","ffprobe","permission","timeout","telegram","429","413","502","403","400","not found","no playable","connection") if x in err),"other" if err else "none"))
+                    p=Path(v.get("file_path") or v.get("source_path") or "/nonexistent")
+                    standard=p.with_name(p.stem+"_standard.mp4")
+                    print("DIAG_STANDARD_OUTPUT",standard.exists(),standard.stat().st_size if standard.exists() else 0)
+                    for proc in Path("/proc").iterdir():
+                        if not proc.name.isdigit(): continue
+                        try:
+                            cmd=(proc/"cmdline").read_bytes().split(b"\0")
+                            if not cmd or Path(os.fsdecode(cmd[0])).name not in ("ffmpeg","ffprobe"): continue
+                            if not any(os.fsdecode(a) in (str(p),str(standard)) for a in cmd): continue
+                            print("DIAG_ACTIVE_MEDIA_PROCESS",Path(os.fsdecode(cmd[0])).name,"reencode",b"libx264" in cmd)
+                        except OSError: pass
+            if key:
+                logs=subprocess.run(["journalctl","-u","beonmeet-controller","--since","2026-12-05 19:25:00 UTC","--no-pager","-o","short-iso"],capture_output=True,text=True,timeout=15).stdout.splitlines()
+                for line in logs:
+                    if key not in line: continue
+                    lower=line.lower()
+                    tags=[name for name,pattern in (("persisted","recording persisted"),("retry","retrying pending delivery"),("recovery_error","pending delivery recovery error"),("delivery_error","delivery error"),("ffmpeg","ffmpeg"),("timeout","timeout"),("permission","permission")) if pattern in lower]
+                    if tags: print("DIAG_JOB_LOG",line.split(" ",1)[0],",".join(tags))
+            PY
