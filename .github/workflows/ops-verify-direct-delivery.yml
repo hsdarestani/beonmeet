@@ -1,0 +1,149 @@
+name: Verify live direct delivery and recording recovery
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-verify-direct-delivery.yml]
+permissions:
+  contents: read
+jobs:
+  production:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify deployed code, recorder health, Telegram and accounting
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            .venv/bin/python - <<'PY'
+            import ast
+            import json
+            import os
+            import subprocess
+            import sys
+            import time
+            from pathlib import Path
+            from urllib.parse import urlparse
+            from urllib.request import urlopen
+            
+            root = Path("/opt/beonmeet")
+            release = "57126953f490c88e91be301d9c7ff33a5738ab87"
+            target = "95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            
+            def get(url):
+                with urlopen(url, timeout=8) as response:
+                    payload = json.load(response)
+                return payload.get("data") or payload
+            
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args], text=True, timeout=10).strip()
+            
+            def delivery_ast(source):
+                return ast.dump(next(item for item in ast.parse(source).body
+                                     if isinstance(item, ast.AsyncFunctionDef) and item.name == "_process_recording_inner"))
+            
+            def verify():
+                receipt_dir = root / "data/recovery-preserved" / target
+                receipt = json.loads((receipt_dir / "manual-delivery-receipt.json").read_text())
+                job, user = receipt["job"], str(receipt["chat"])
+                assert receipt["message_id"] == 1444
+                expected = delivery_ast(git("show", f"{release}:app/main.py"))
+                assert delivery_ast((root / "app/main.py").read_text()) == expected
+                print("LIVE_DELIVERY_FUNCTION_REVISION", release, "SERVER_CHECKOUT_HEAD", git("rev-parse", "HEAD"), flush=True)
+                pid = int(subprocess.check_output(["systemctl", "show", "beonmeet-controller", "-p", "MainPID", "--value"]))
+                assert pid > 0
+                env = dict(os.fsdecode(x).split("=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+                os.environ.update(env)
+                sys.path.insert(0, str(root / "app"))
+                import admin_panel
+                import httpx
+                local_health = "http://127.0.0.1:8109/health"
+                for _ in range(12):
+                    health = get(local_health)
+                    if health.get("healthy_free_workers") == health.get("authenticated_free_workers") == health.get("authenticated_premium_workers") == 5:
+                        break
+                    time.sleep(5)
+                keys = ("ok", "auth_guard_enabled", "free_worker_endpoints", "premium_worker_endpoints",
+                        "healthy_free_workers", "authenticated_free_workers", "authenticated_premium_workers",
+                        "active_recording_jobs", "active_delivery_jobs", "pending_delivery_jobs", "free_queue", "premium_queue")
+                print("LIVE_CONTROLLER", {key: health.get(key) for key in keys}, flush=True)
+                assert health["ok"] and health["auth_guard_enabled"]
+                assert get("https://beonmeet.smarbiz.sbs/health")["ok"]
+                readiness_path = Path(env.get("WORKER_AUTH_STATE_FILE", str(admin_panel.DATA_DIR / "worker-auth-readiness.json")))
+                readiness = json.loads(readiness_path.read_text())["workers"]
+                workers = tuple(dict.fromkeys(url.strip().rstrip("/") for key in ("FREE_WORKER_URLS", "PREMIUM_WORKER_URLS")
+                                              for url in env[key].split(",") if url.strip()))
+                assert len(workers) == 5
+                results = []
+                for lane, url in enumerate(workers, 1):
+                    try:
+                        capacity = get(url + "/capacity")
+                        with urlopen(url + "/health", timeout=8) as response:
+                            healthy = response.status == 200
+                        probe = readiness.get(url, {})
+                        age_limit = max(60, min(900, int(env.get("WORKER_AUTH_MAX_AGE_SECONDS", "360"))))
+                        authenticated = probe.get("ready") is True and 0 <= time.time() - float(probe.get("checked_at", 0)) <= age_limit
+                        print("LIVE_WORKER", lane, "port", urlparse(url).port, "healthy", healthy, "authenticated", authenticated, "auth_status", probe.get("status"), "running", int(capacity["runningJobs"]), flush=True)
+                        results.append(healthy and authenticated)
+                    except Exception as exc:
+                        print("LIVE_WORKER_CHECK_FAILED", lane, type(exc).__name__, flush=True)
+                        results.append(False)
+            
+                state, _ = admin_panel.ADMIN_STATE_STORE.load()
+                complete = state["completed_deliveries"][job]
+                assert job not in state["pending_deliveries"] and job not in state["launched_events"]
+                assert complete["telegram_message_id"] == receipt["message_id"] and complete["chat_id"] == user
+                source = Path(complete["source_path"])
+                backup = receipt_dir / ("recording" + source.suffix)
+                assert source.is_file() and backup.is_file() and source.stat().st_size == backup.stat().st_size == receipt["size"]
+                with admin_panel._db() as db:
+                    user_count = db.execute("SELECT total_recordings FROM users WHERE telegram_id=?", (user,)).fetchone()["total_recordings"]
+                    recordings = db.execute("SELECT * FROM recordings WHERE telegram_id=?", (user,)).fetchall()
+                    debits = db.execute("SELECT seconds_delta FROM credit_entries WHERE telegram_id=? AND kind='recording'", (user,)).fetchall()
+                    timeline = admin_panel.user_activity_rows(db, user)
+                assert user_count == len(recordings) == 1 and len(debits) <= 1
+                assert (recordings[0]["duration_seconds"], recordings[0]["size_bytes"]) == (receipt["duration"], receipt["size"])
+                assert sum(row["kind"] == "delivered" and row["meeting_code"] == complete["meeting_link"] for row in timeline) == 1
+                print("LIVE_RECEIPT_ACCOUNTING_ADMIN", "counter", user_count, "credit_debits", len(debits),
+                      "debited_seconds", -sum(int(row["seconds_delta"]) for row in debits), "global_recordings", admin_panel._stats()[2], flush=True)
+            
+                base = env.get("TELEGRAM_API_BASE", "https://api.telegram.org").rstrip("/")
+                with httpx.Client(timeout=10) as client:
+                    for method in ("getMe", "getWebhookInfo"):
+                        response = client.get(base + "/bot" + env["TELEGRAM_BOT_TOKEN"] + "/" + method)
+                        payload = response.json()
+                        assert response.status_code == 200 and payload["ok"]
+                        assert payload["result"].get("is_bot") is True if method == "getMe" else not payload["result"]["url"]
+                print("LIVE_TELEGRAM_BOT_AUTHENTICATED_POLLING_MODE", flush=True)
+                assert all(results) and health["healthy_free_workers"] == health["authenticated_free_workers"] == health["authenticated_premium_workers"] == 5
+                print("PRODUCTION_VERIFIED", flush=True)
+            
+            try:
+                verify()
+            except Exception as exc:
+                print("VERIFICATION_FAILED", type(exc).__name__, flush=True)
+                raise SystemExit(1)
+            PY
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 57126953f490c88e91be301d9c7ff33a5738ab87
+      - name: Run A/V handoff, direct delivery, billing and admin activity regressions
+        run: |
+          sudo apt-get update -o Acquire::Retries=2
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python3 tests/concurrent_handoff_test.py
+          python3 tests/premium_delivery_test.py
+          python3 tests/billing_usage_behavior_test.py
+          python3 tests/user_activity_timeline_test.py
+          python3 tests/admin_google_clay_test.py
