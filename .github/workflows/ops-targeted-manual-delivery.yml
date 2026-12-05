@@ -1,0 +1,123 @@
+name: Targeted manual recording delivery
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-targeted-manual-delivery.yml]
+permissions:
+  contents: read
+jobs:
+  deliver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify and deliver preserved recording only to its original recipient
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 4m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            .venv/bin/python - <<'PY'
+            import hashlib, json, os, subprocess, sys, fcntl, datetime
+            from pathlib import Path
+            import httpx
+            target = "95eb11dfdbd9eb38520e749514de877a82115505d563368bddc2126830d1dc54"
+            root = Path("/opt/beonmeet/data/recovery-preserved") / target
+            assert root.is_dir()
+            lock = (root / "manual-delivery.lock").open("a")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            receipt = root / "manual-delivery-receipt.json"
+            intent = root / "manual-delivery-intent.json"
+            if receipt.exists():
+                print("MANUAL_DELIVERY_ALREADY_VERIFIED")
+                raise SystemExit(0)
+            if intent.exists():
+                print("PREVIOUS_UPLOAD_RESULT_UNCERTAIN_NO_DUPLICATE_RETRY")
+                raise SystemExit(1)
+            pid = int(subprocess.check_output(["systemctl","show","beonmeet-controller","-p","MainPID","--value"]).strip())
+            assert pid > 0
+            env = dict(x.decode().split("=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+            state_path = Path(env.get("BEONMEET_DATA_DIR","/opt/beonmeet/data")) / "state.json"
+            def get_state():
+                state = json.loads(state_path.read_text())
+                try:
+                    import redis
+                    c = redis.Redis.from_url(env.get("REDIS_URL","redis://redis:6379/0"),socket_connect_timeout=2,socket_timeout=3)
+                    raw = c.get(env.get("REDIS_STATE_KEY","beonmeet:controller:state"))
+                    if raw:
+                        live = json.loads(raw)
+                        if int(live.get("_saved_at_ns",0)) >= int(state.get("_saved_at_ns",0)):
+                            state = live
+                except Exception:
+                    pass
+                return state
+            def entry(state, group):
+                return next(((k,v) for k,v in state.get(group,{}).items() if hashlib.sha256(k.encode()).hexdigest() == target),(None,None))
+            def current():
+                state = get_state()
+                _, done = entry(state,"completed_deliveries")
+                if done and done.get("completed_at"):
+                    print("AUTOMATIC_DELIVERY_ALREADY_COMPLETED")
+                    raise SystemExit(0)
+                key, pending = entry(state,"pending_deliveries")
+                assert pending and pending.get("event_id") == key
+                if pending.get("video_delivered"):
+                    print("AUTOMATIC_VIDEO_ALREADY_DELIVERED")
+                    raise SystemExit(0)
+                chat = str(pending.get("chat_id") or "")
+                assert chat.isdigit()
+                launched = state.get("launched_events",{}).get(key,{})
+                if launched.get("chat_id"):
+                    assert str(launched["chat_id"]) == chat
+                return key,pending,chat
+            key,pending,chat = current()
+            source = root / ("recording" + Path(pending["file_path"]).suffix)
+            assert source.is_file() and 0 < source.stat().st_size <= 49*1024*1024
+            sys.path.insert(0,"/opt/beonmeet/app")
+            try:
+                from recording_handoff import verified_duration
+                duration = verified_duration(source)
+            except Exception as exc:
+                print("MEDIA_VERIFICATION_FAILED",type(exc).__name__)
+                raise SystemExit(1)
+            print("MEDIA_VERIFIED_SECONDS",duration,flush=True)
+            key2,pending2,chat2 = current()
+            assert key2==key and chat2==chat
+            token = env["TELEGRAM_BOT_TOKEN"]
+            base = env.get("TELEGRAM_API_BASE","https://api.telegram.org").rstrip("/")
+            assert base.startswith(("https://","http://"))
+            name = "BeOnMeet-recording"+source.suffix
+            mime = "video/webm" if source.suffix.lower()==".webm" else "video/mp4"
+            def persist(path,obj):
+                tmp=path.with_suffix(".tmp")
+                with tmp.open("w") as f:
+                    json.dump(obj,f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp.replace(path)
+            persist(intent,{"job":key,"chat":chat,"started_at":datetime.datetime.now(datetime.timezone.utc).isoformat()})
+            try:
+                with source.open("rb") as f, httpx.Client(timeout=httpx.Timeout(150,connect=15)) as client:
+                    response=client.post(base+"/bot"+token+"/sendDocument",data={"chat_id":chat,"caption":"Your BeOnMeet meeting recording is ready. / فایل ضبط جلسه شما آماده است."},files={"document":(name,f,mime)})
+                body=response.json()
+            except Exception as exc:
+                print("TELEGRAM_UPLOAD_RESULT_UNCERTAIN",type(exc).__name__)
+                raise SystemExit(1)
+            result=body.get("result") or {}
+            if not body.get("ok"):
+                print("TELEGRAM_UPLOAD_REJECTED",response.status_code,body.get("error_code"))
+                persist(root/"manual-delivery-rejection.json",{"status":response.status_code,"error_code":body.get("error_code")})
+                intent.unlink()
+                raise SystemExit(1)
+            assert str((result.get("chat") or {}).get("id"))==chat
+            assert result.get("message_id") and (result.get("document") or {}).get("file_id")
+            persist(receipt,{"job":key,"chat":chat,"message_id":result["message_id"],"delivered_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"duration":duration,"size":source.stat().st_size})
+            print("TELEGRAM_DELIVERY_CONFIRMED", "message_id",result["message_id"],"bytes",source.stat().st_size,flush=True)
+            print("NO_BILLING_MUTATION_CONTROLLER_QUEUE_UNCHANGED")
+            PY
