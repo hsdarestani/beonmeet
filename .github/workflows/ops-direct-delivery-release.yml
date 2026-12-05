@@ -1,0 +1,120 @@
+name: Guarded direct recording delivery release
+on:
+  push:
+    branches: [ops/recording-recovery-20261205]
+    paths: [.github/workflows/ops-direct-delivery-release.yml]
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Apply reviewed controller-only change when all recording and delivery lanes are idle
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 4m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 20 9
+            git fetch -q origin 57126953f490c88e91be301d9c7ff33a5738ab87 af29117084304d5ad1b9e82daa14b10c6e6d34e7
+            .venv/bin/python - <<'PY'
+            import ast, json, os, shutil, subprocess, tempfile, time
+            from pathlib import Path
+            from urllib.request import urlopen
+            root=Path("/opt/beonmeet")
+            path=root/"app/main.py"
+            readiness=root/"data/worker-auth-readiness.json"
+            service="beonmeet-controller"
+            timer="beonmeet-auth-watch.timer"
+            def run(*cmd):
+                return subprocess.check_output(cmd,cwd=root,timeout=30)
+            def get(port, endpoint):
+                with urlopen(f"http://127.0.0.1:{port}/{endpoint}",timeout=5) as response:
+                    value=json.load(response)
+                return value.get("data") or value
+            def idle():
+                h=get(8109,"health")
+                fields=("free_queue","premium_queue","active_recording_jobs","active_delivery_jobs","pending_delivery_jobs")
+                print("RELEASE_PREFLIGHT",{k:h.get(k) for k in fields},flush=True)
+                if not h.get("ok") or not h.get("auth_guard_enabled") or any(k not in h or h[k] for k in fields):
+                    raise RuntimeError("Not idle; no controller restart authorized")
+                for port in (9124,9126,9132,9133,9134,9135):
+                    if int(get(port,"capacity")["runningJobs"]):
+                        raise RuntimeError("A recorder is busy")
+            def fn(source):
+                return next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef) and n.name=="_process_recording_inner")
+            old=run("git","show","af29117084304d5ad1b9e82daa14b10c6e6d34e7:app/main.py").decode()
+            new=run("git","show","57126953f490c88e91be301d9c7ff33a5738ab87:app/main.py").decode()
+            live=path.read_text()
+            live_node=fn(live)
+            if ast.dump(live_node)==ast.dump(fn(new)):
+                print("DIRECT_DELIVERY_ALREADY_LIVE")
+                raise SystemExit(0)
+            if ast.dump(live_node)!=ast.dump(fn(old)):
+                raise RuntimeError("Live delivery function differs from reviewed baseline; no write")
+            new_node=fn(new)
+            patch=new.splitlines(keepends=True)[new_node.lineno-1:new_node.end_lineno]
+            lines=live.splitlines(keepends=True)
+            candidate="".join(lines[:live_node.lineno-1]+patch+lines[live_node.end_lineno:])
+            compile(candidate,str(path),"exec")
+            assert ast.dump(fn(candidate))==ast.dump(new_node)
+            assert readiness.is_file() and readiness.resolve().is_relative_to(root/"data")
+            idle()
+            backup=Path(tempfile.mkdtemp(prefix=".direct-delivery-backup-",dir=root))
+            shutil.copy2(path,backup/"main.py")
+            shutil.copy2(readiness,backup/"readiness.json")
+            def replace(destination,data):
+                fd,name=tempfile.mkstemp(prefix=".direct-delivery-",dir=destination.parent)
+                tmp=Path(name)
+                try:
+                    with os.fdopen(fd,"wb") as stream:
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    shutil.copystat(destination,tmp)
+                    st=destination.stat()
+                    os.chown(tmp,st.st_uid,st.st_gid)
+                    os.replace(tmp,destination)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            def wait_health():
+                for _ in range(20):
+                    try:
+                        if get(8109,"health").get("ok"): return
+                    except OSError: pass
+                    time.sleep(1)
+                raise RuntimeError("Controller did not recover")
+            changed=False
+            run("systemctl","stop",timer)
+            try:
+                replace(readiness,b'{"workers":{}}\n')
+                time.sleep(34)
+                idle()
+                replace(path,candidate.encode())
+                changed=True
+                run("systemctl","restart",service)
+                wait_health()
+            except Exception:
+                if changed:
+                    replace(path,(backup/"main.py").read_bytes())
+                    run("systemctl","restart",service)
+                    wait_health()
+                raise
+            finally:
+                replace(readiness,(backup/"readiness.json").read_bytes())
+                run("systemctl","start",timer)
+            assert ast.dump(fn(path.read_text()))==ast.dump(new_node)
+            print("DIRECT_VERIFIED_DELIVERY_LIVE",flush=True)
+            PY
