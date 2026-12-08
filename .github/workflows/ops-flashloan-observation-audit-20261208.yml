@@ -1,0 +1,62 @@
+name: Flashloan read-only observation audit
+on:
+  push:
+    branches: [ops/flashloan-isolated-collector-20261208]
+    paths: [.github/workflows/ops-flashloan-observation-audit-20261208.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize research evidence and BeOnMeet health without modifying host
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 3m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) exit 1 ;; esac
+            systemctl show arbitrage-lab.service -p ActiveState -p ActiveEnterTimestamp -p NRestarts -p MemoryCurrent -p MemoryMax -p CPUUsageNSec -p CPUQuotaPerSecUSec
+            python3 - <<'PY'
+            import json,subprocess,collections,datetime,urllib.request,statistics
+            from decimal import Decimal
+            p=subprocess.Popen(['journalctl','-u','arbitrage-lab.service','--since','24 hours ago','-o','json','--no-pager'],stdout=subprocess.PIPE,text=True)
+            rows={};errors=collections.Counter();arrival={};latencies={}
+            for line in p.stdout:
+                try:
+                    entry=json.loads(line); msg=entry.get('MESSAGE','')
+                    if not isinstance(msg,str): continue
+                    if not msg.startswith('{'):
+                        if 'sample failed:' in msg:
+                            errors['rate_limit' if '429' in msg else 'transport' if 'transport' in msg else 'other']+=1
+                        continue
+                    r=json.loads(msg)
+                    if r.get('kind')!='quote_only_not_execution' or r.get('chain_id')!=8453 or r.get('execution_verified') is not False: continue
+                    key=(r['block_hash'],r['quote_token'],r['route'],r['amount_micro_usdc'])
+                    rows[key]=r
+                    arrival[key[0]]=int(entry['__REALTIME_TIMESTAMP'])/1e6
+                    latencies[key[0]]=int(r['sample_latency_ms'])
+                except (ValueError,TypeError,KeyError): errors['invalid_record']+=1
+            assert p.wait()==0
+            byblock=collections.defaultdict(list)
+            for k,r in rows.items(): byblock[k[0]].append(r)
+            qualified=[r for r in rows.values() if r.get('passes_basic_lender_screen') is True]
+            positive=[r for r in qualified if int(r['modeled_net_micro_usdc'])>0]
+            best={}
+            for r in qualified:
+                k=(r['block_hash'],r['quote_token'],r['route'])
+                best[k]=max(best.get(k,-10**40),int(r['modeled_net_micro_usdc']))
+            blocks_positive={k[0] for k,n in best.items() if n>0}
+            times=sorted(arrival.values()); gaps=[b-a for a,b in zip(times,times[1:])]
+            def iso(t): return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat()
+            summary={'unique_quote_rows':len(rows),'unique_sampled_blocks':len(byblock),'incomplete_blocks_for_default_pair':sum(len(v)!=10 for v in byblock.values()),'eligible_quote_rows':len(qualified),'positive_quote_rows':len(positive),'positive_block_route_groups':sum(n>0 for n in best.values()),'positive_blocks':len(blocks_positive),'max_modeled_net_micro_usdc':max(best.values(),default=None),'assumed_cost_micro_usdc':sorted(set(r['assumed_other_cost_micro_usdc'] for r in rows.values())),'fee_bps':sorted(set(r['loan_fee_bps'] for r in rows.values())),'first_sample_utc':iso(times[0]) if times else None,'last_sample_utc':iso(times[-1]) if times else None,'median_sample_gap_seconds':round(statistics.median(gaps),2) if gaps else None,'max_sample_gap_seconds':round(max(gaps),2) if gaps else None,'median_latency_ms':statistics.median(latencies.values()) if latencies else None,'max_latency_ms':max(latencies.values(),default=None),'errors':dict(errors),'actual_trades':0}
+            print('FLASHLOAN_OBSERVATION_SUMMARY',json.dumps(summary,sort_keys=True))
+            with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=8) as r:h=json.load(r)
+            print('BEONMEET_HEALTH',json.dumps({k:h.get(k) for k in ('ok','free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs','healthy_free_workers','healthy_premium_workers')}))
+            PY
