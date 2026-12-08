@@ -1,0 +1,158 @@
+name: Flashloan isolated research collector
+on:
+  push:
+    branches: [ops/flashloan-isolated-collector-20261208]
+    paths: [.github/workflows/ops-flashloan-isolated-collector-20261208.yml]
+permissions:
+  contents: read
+concurrency:
+  group: flashloan-beonmeet-initial-install
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Preflight existing BeOnMeet without modification
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 5m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1 ;; esac
+            python3 - <<'PY'
+            import json,urllib.request,os,shutil
+            def get(port,path):
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=8) as r:
+                    return json.load(r)
+            h=get(8109,'health')
+            assert h.get('ok') is True, 'controller unhealthy'
+            for k in ('free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs'):
+                assert k in h and h[k] in (0,[],{}), f'not idle: {k}'
+            for port in (9126,9132,9133,9134,9135):
+                c=get(port,'capacity'); c=c.get('data') or c
+                assert c.get('runningJobs')==0, f'active or unknown recorder {port}'
+                assert c.get('availableSlots',0)>=1, f'no available slots {port}'
+            mem={line.split(':')[0]:int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith(('MemAvailable:','MemTotal:'))}
+            disk=shutil.disk_usage('/')
+            print('FLASHLOAN_HOST_CAPACITY',json.dumps({'cores':os.cpu_count(),'available_ram_mib':mem['MemAvailable']//1024,'total_ram_mib':mem['MemTotal']//1024,'free_disk_gib':disk.free//(1024**3),'idle_workers':5}))
+            assert mem['MemAvailable']>=8*1024*1024, 'insufficient RAM headroom'
+            assert disk.free>=10*1024**3, 'insufficient disk headroom'
+            PY
+            test ! -e /opt/arbitrage-lab
+            test ! -e /etc/arbitrage-lab
+            test ! -e /etc/systemd/system/arbitrage-lab.service
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/flashloan
+          ref: 487c511470047a52ed8beb6095bac1a9a17609a3
+          path: collector
+          persist-credentials: false
+      - name: Build tested source off the production host
+        working-directory: collector
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 487c511470047a52ed8beb6095bac1a9a17609a3
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --all-targets
+          cargo +stable build --release
+          mkdir ../flashloan-bundle
+          cp target/release/arbitrage-lab deploy/arbitrage-lab.service ../flashloan-bundle/
+          cd ../flashloan-bundle
+          sha256sum arbitrage-lab arbitrage-lab.service > SHA256SUMS
+      - name: Transfer only research collector files to isolated staging directory
+        uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: "flashloan-bundle/*"
+          target: "/var/tmp/flashloan-install-${{ github.run_id }}"
+          strip_components: 1
+          timeout: 25s
+          command_timeout: 3m
+      - name: Guarded install and postflight (no BeOnMeet restarts)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 5m
+          script: |
+            set -eu
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 30 9
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1 ;; esac
+            python3 - <<'PY'
+            import json,urllib.request,os,shutil
+            def get(port,path):
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=8) as r:
+                    return json.load(r)
+            h=get(8109,'health')
+            assert h.get('ok') is True, 'controller unhealthy'
+            for k in ('free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs'):
+                assert k in h and h[k] in (0,[],{}), f'not idle: {k}'
+            for port in (9126,9132,9133,9134,9135):
+                c=get(port,'capacity'); c=c.get('data') or c
+                assert c.get('runningJobs')==0, f'active or unknown recorder {port}'
+                assert c.get('availableSlots',0)>=1, f'no available slots {port}'
+            mem={line.split(':')[0]:int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith(('MemAvailable:','MemTotal:'))}
+            disk=shutil.disk_usage('/')
+            print('FLASHLOAN_HOST_CAPACITY',json.dumps({'cores':os.cpu_count(),'available_ram_mib':mem['MemAvailable']//1024,'total_ram_mib':mem['MemTotal']//1024,'free_disk_gib':disk.free//(1024**3),'idle_workers':5}))
+            assert mem['MemAvailable']>=8*1024*1024, 'insufficient RAM headroom'
+            assert disk.free>=10*1024**3, 'insufficient disk headroom'
+            PY
+            stage="/var/tmp/flashloan-install-${{ github.run_id }}"
+            cd "$stage"
+            sha256sum -c SHA256SUMS
+            test ! -e /opt/arbitrage-lab
+            test ! -e /etc/arbitrage-lab
+            test ! -e /etc/systemd/system/arbitrage-lab.service
+            rollback() {
+              systemctl disable --now arbitrage-lab.service >/dev/null 2>&1 || true
+              rm -f /etc/systemd/system/arbitrage-lab.service
+              rm -rf /opt/arbitrage-lab /etc/arbitrage-lab
+              systemctl daemon-reload
+            }
+            trap 'rollback' EXIT
+            install -d -m 0755 /opt/arbitrage-lab/bin
+            install -m 0755 arbitrage-lab /opt/arbitrage-lab/bin/arbitrage-lab
+            install -d -m 0700 /etc/arbitrage-lab
+            umask 077
+            cat > /etc/arbitrage-lab/collector.env <<'ENV'
+            BASE_RPC_URL=https://mainnet.base.org
+            RPC_MAX_IN_FLIGHT=1
+            RPC_MIN_INTERVAL_MS=500
+            ASSUMED_OTHER_COST_MICRO_USDC=500000
+            POLL_SECONDS=30
+            ENV
+            sed '/^\[Service\]/a CPUQuota=25%\nMemoryMax=256M\nMemoryHigh=128M\nTasksMax=32\nNice=15\nIOWeight=10' arbitrage-lab.service > /etc/systemd/system/arbitrage-lab.service
+            chmod 644 /etc/systemd/system/arbitrage-lab.service
+            systemd-analyze verify /etc/systemd/system/arbitrage-lab.service
+            systemctl daemon-reload
+            systemctl enable --now arbitrage-lab.service
+            for i in $(seq 1 24); do
+              if journalctl -u arbitrage-lab.service -o cat --since '3 minutes ago' --no-pager | grep -q '"kind":"quote_only_not_execution"'; then break; fi
+              sleep 5
+            done
+            systemctl is-active --quiet arbitrage-lab.service
+            journalctl -u arbitrage-lab.service -o cat --since '3 minutes ago' --no-pager | python3 -c 'import json,sys; rows=[json.loads(l) for l in sys.stdin if l.startswith("{")]; assert len(rows)>=10; assert all(r["chain_id"]==8453 and r["execution_verified"] is False for r in rows); print("FLASHLOAN_LIVE_ROWS",len(rows))'
+            python3 - <<'PY'
+            import json,urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=8) as r: h=json.load(r)
+            assert h.get('ok') is True
+            print('BEONMEET_POSTFLIGHT_HEALTHY',True)
+            PY
+            systemctl show arbitrage-lab.service -p ActiveState -p MemoryCurrent -p MemoryMax -p CPUQuotaPerSecUSec
+            trap - EXIT
+            rm -rf "$stage"
+            echo FLASHLOAN_ISOLATED_INSTALL_COMPLETE
