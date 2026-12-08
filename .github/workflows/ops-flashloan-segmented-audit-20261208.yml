@@ -1,4 +1,5 @@
 name: Flashloan segmented research evidence audit
+# Post-Multicall rollout observation checkpoint
 on:
   push:
     branches: [ops/flashloan-isolated-collector-20261208]
