@@ -1,0 +1,70 @@
+name: Flashloan segmented research evidence audit
+on:
+  push:
+    branches: [ops/flashloan-isolated-collector-20261208]
+    paths: [.github/workflows/ops-flashloan-segmented-audit-20261208.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize research evidence and BeOnMeet health without modifying host
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 3m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) exit 1 ;; esac
+            systemctl show arbitrage-lab.service -p ActiveState -p ActiveEnterTimestamp -p NRestarts -p MemoryCurrent -p MemoryMax -p CPUUsageNSec -p CPUQuotaPerSecUSec
+            python3 - <<'PY'
+            import json,subprocess,collections,datetime,urllib.request,statistics
+            p=subprocess.Popen(['journalctl','-u','arbitrage-lab.service','--since','24 hours ago','-o','json','--no-pager'],stdout=subprocess.PIPE,text=True)
+            rows={};errors=collections.Counter();heights=collections.defaultdict(set)
+            for line in p.stdout:
+                try:
+                    entry=json.loads(line);msg=entry.get('MESSAGE','')
+                    if not isinstance(msg,str):continue
+                    if not msg.startswith('{'):
+                        if 'sample failed:' in msg:
+                            errors['rate_limit' if '429' in msg else 'transport' if 'transport' in msg else 'other']+=1
+                        continue
+                    r=json.loads(msg)
+                    if r.get('kind')!='quote_only_not_execution' or r.get('chain_id')!=8453 or r.get('execution_verified') is not False:continue
+                    mode=r.get('read_mode','legacy_direct')
+                    if mode not in ('legacy_direct','direct','multicall'):raise ValueError('unknown mode')
+                    block=int(r['block'],16);hash_=r['block_hash']
+                    heights[block].add(hash_)
+                    key=(mode,hash_,r['quote_token'],r['uni_pool'],r['aero_pool'],r['route'],r['amount_micro_usdc'])
+                    int(r['modeled_net_micro_usdc']);int(r['sample_latency_ms'])
+                    rows[key]=(r,int(entry['__REALTIME_TIMESTAMP'])/1e6)
+                except (ValueError,TypeError,KeyError):errors['invalid_record']+=1
+            assert p.wait()==0
+            conflicts={h for h,hs in heights.items() if len(hs)>1}
+            def iso(t):return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat()
+            for mode in ('legacy_direct','direct','multicall'):
+                items=[(k,r,t) for k,(r,t) in rows.items() if k[0]==mode and int(r['block'],16) not in conflicts]
+                if not items:continue
+                blocks=collections.defaultdict(list);best={};arrival={};latencies={}
+                for k,r,t in items:
+                    blocks[k[1]].append(r);arrival[k[1]]=max(t,arrival.get(k[1],0));latencies[k[1]]=int(r['sample_latency_ms'])
+                    if r.get('passes_basic_lender_screen') is True:
+                        group=k[1:-1]
+                        best[group]=max(best.get(group,-10**40),int(r['modeled_net_micro_usdc']))
+                qualified=[r for k,r,t in items if r.get('passes_basic_lender_screen') is True]
+                positive=[r for r in qualified if int(r['modeled_net_micro_usdc'])>0]
+                times=sorted(arrival.values());gaps=[b-a for a,b in zip(times,times[1:])]
+                expected=30 if mode=='multicall' else 10
+                complete=sum(len(v)==expected and len({(r['quote_token'],r['route'],r['amount_micro_usdc']) for r in v})==expected for v in blocks.values())
+                summary={'mode':mode,'window_hours':24,'unique_quote_rows':len(items),'unique_sampled_blocks':len(blocks),'blocks_with_expected_row_count':complete,'expected_rows_per_block':expected,'observed_tokens':len({r['quote_token'] for _,r,_ in items}),'observed_pools':len({pool for _,r,_ in items for pool in (r['uni_pool'],r['aero_pool'])}),'eligible_quote_rows':len(qualified),'positive_quote_rows':len(positive),'positive_block_route_groups':sum(n>0 for n in best.values()),'positive_blocks':len({k[0] for k,n in best.items() if n>0}),'max_modeled_net_micro_usdc':max(best.values(),default=None),'assumed_cost_micro_usdc':sorted({r['assumed_other_cost_micro_usdc'] for _,r,_ in items}),'fee_bps':sorted({r['loan_fee_bps'] for _,r,_ in items}),'first_sample_utc':iso(times[0]),'last_sample_utc':iso(times[-1]),'median_sample_gap_seconds':round(statistics.median(gaps),2) if gaps else None,'max_sample_gap_seconds':round(max(gaps),2) if gaps else None,'median_latency_ms':statistics.median(latencies.values()),'max_latency_ms':max(latencies.values()),'actual_trades':0}
+                print('FLASHLOAN_SEGMENT',json.dumps(summary,sort_keys=True))
+            print('FLASHLOAN_AUDIT_QUALITY',json.dumps({'conflicting_block_heights_excluded':len(conflicts),'errors':dict(errors),'note':'positive estimates are not independent executable opportunities or realized profit; block hashes are observed, not independently revalidated'}))
+            with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=8) as r:h=json.load(r)
+            print('BEONMEET_HEALTH',json.dumps({k:h.get(k) for k in ('ok','free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs','healthy_free_workers','healthy_premium_workers')}))
+            PY
