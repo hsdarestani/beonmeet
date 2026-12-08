@@ -1,0 +1,171 @@
+name: Flashloan isolated Multicall upgrade
+on:
+  push:
+    branches: [ops/flashloan-isolated-collector-20261208]
+    paths: [.github/workflows/ops-flashloan-multicall-upgrade-20261208.yml]
+permissions:
+  contents: read
+concurrency:
+  group: flashloan-beonmeet-initial-install
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Preflight existing BeOnMeet without modification
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 5m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1 ;; esac
+            python3 - <<'PY'
+            import json,urllib.request,os,shutil
+            def get(port,path):
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=8) as r:
+                    return json.load(r)
+            h=get(8109,'health')
+            assert h.get('ok') is True, 'controller unhealthy'
+            for k in ('free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs'):
+                assert k in h and h[k] in (0,[],{}), f'not idle: {k}'
+            for port in (9126,9132,9133,9134,9135):
+                c=get(port,'capacity'); c=c.get('data') or c
+                assert c.get('runningJobs')==0, f'active or unknown recorder {port}'
+                assert c.get('availableSlots',0)>=1, f'no available slots {port}'
+            mem={line.split(':')[0]:int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith(('MemAvailable:','MemTotal:'))}
+            disk=shutil.disk_usage('/')
+            print('FLASHLOAN_HOST_CAPACITY',json.dumps({'cores':os.cpu_count(),'available_ram_mib':mem['MemAvailable']//1024,'total_ram_mib':mem['MemTotal']//1024,'free_disk_gib':disk.free//(1024**3),'idle_workers':5}))
+            assert mem['MemAvailable']>=8*1024*1024, 'insufficient RAM headroom'
+            assert disk.free>=10*1024**3, 'insufficient disk headroom'
+            PY
+            systemctl is-active --quiet arbitrage-lab.service
+            test -x /opt/arbitrage-lab/bin/arbitrage-lab
+            test -f /etc/arbitrage-lab/collector.env
+            test -f /etc/systemd/system/arbitrage-lab.service
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/flashloan
+          ref: 54541fba2c43d29aebb08433a3c1f3c8769f0dee
+          path: collector
+          persist-credentials: false
+      - name: Build tested source off the production host
+        working-directory: collector
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 54541fba2c43d29aebb08433a3c1f3c8769f0dee
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --all-targets
+          cargo +stable build --release
+          mkdir ../flashloan-bundle
+          cp target/release/arbitrage-lab ../flashloan-bundle/
+          cd ../flashloan-bundle
+          sha256sum arbitrage-lab > SHA256SUMS
+      - name: Transfer only research collector files to isolated staging directory
+        uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: "flashloan-bundle/*"
+          target: "/var/tmp/flashloan-upgrade-${{ github.run_id }}"
+          strip_components: 1
+          timeout: 25s
+          command_timeout: 3m
+      - name: Guarded upgrade and postflight (collector only)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 5m
+          script: |
+            set -eu
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 30 9
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1 ;; esac
+            python3 - <<'PY'
+            import json,urllib.request,os,shutil
+            def get(port,path):
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=8) as r:
+                    return json.load(r)
+            h=get(8109,'health')
+            assert h.get('ok') is True, 'controller unhealthy'
+            for k in ('free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs'):
+                assert k in h and h[k] in (0,[],{}), f'not idle: {k}'
+            for port in (9126,9132,9133,9134,9135):
+                c=get(port,'capacity'); c=c.get('data') or c
+                assert c.get('runningJobs')==0, f'active or unknown recorder {port}'
+                assert c.get('availableSlots',0)>=1, f'no available slots {port}'
+            mem={line.split(':')[0]:int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith(('MemAvailable:','MemTotal:'))}
+            disk=shutil.disk_usage('/')
+            print('FLASHLOAN_HOST_CAPACITY',json.dumps({'cores':os.cpu_count(),'available_ram_mib':mem['MemAvailable']//1024,'total_ram_mib':mem['MemTotal']//1024,'free_disk_gib':disk.free//(1024**3),'idle_workers':5}))
+            assert mem['MemAvailable']>=8*1024*1024, 'insufficient RAM headroom'
+            assert disk.free>=10*1024**3, 'insufficient disk headroom'
+            PY
+            stage="/var/tmp/flashloan-upgrade-${{ github.run_id }}"
+            cd "$stage"
+            sha256sum -c SHA256SUMS
+            systemctl is-active --quiet arbitrage-lab.service
+            test -x /opt/arbitrage-lab/bin/arbitrage-lab
+            test -f /etc/arbitrage-lab/collector.env
+            test "$(systemctl show arbitrage-lab.service -p MemoryMax --value)" = 268435456
+            test "$(systemctl show arbitrage-lab.service -p CPUQuotaPerSecUSec --value)" = 250ms
+            umask 077
+            backup="/opt/arbitrage-lab/backup-${{ github.run_id }}"
+            mkdir -m 700 "$backup"
+            cp -p /opt/arbitrage-lab/bin/arbitrage-lab "$backup/arbitrage-lab"
+            cp -p /etc/arbitrage-lab/collector.env "$backup/collector.env"
+            rollback() {
+              rc=$?
+              trap - EXIT
+              if [ "$rc" -ne 0 ]; then
+                install -m 0755 "$backup/arbitrage-lab" /opt/arbitrage-lab/bin/arbitrage-lab.restore
+                mv -f /opt/arbitrage-lab/bin/arbitrage-lab.restore /opt/arbitrage-lab/bin/arbitrage-lab
+                install -m 0600 "$backup/collector.env" /etc/arbitrage-lab/collector.env.restore
+                mv -f /etc/arbitrage-lab/collector.env.restore /etc/arbitrage-lab/collector.env
+                systemctl restart arbitrage-lab.service
+                echo FLASHLOAN_ROLLBACK_COMPLETE
+              fi
+              exit "$rc"
+            }
+            trap rollback EXIT
+            install -m 0755 arbitrage-lab /opt/arbitrage-lab/bin/arbitrage-lab.next
+            sed -E '/^(BASE_QUOTE_TOKENS|RPC_READ_MODE|POLL_SECONDS)=/d' "$backup/collector.env" > /etc/arbitrage-lab/collector.env.next
+            cat >> /etc/arbitrage-lab/collector.env.next <<'ENV'
+            BASE_QUOTE_TOKENS=0x4200000000000000000000000000000000000006,0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf,0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca
+            RPC_READ_MODE=multicall
+            POLL_SECONDS=15
+            ENV
+            chmod 600 /etc/arbitrage-lab/collector.env.next
+            mv -f /etc/arbitrage-lab/collector.env.next /etc/arbitrage-lab/collector.env
+            mv -f /opt/arbitrage-lab/bin/arbitrage-lab.next /opt/arbitrage-lab/bin/arbitrage-lab
+            systemctl restart arbitrage-lab.service
+            invocation="$(systemctl show arbitrage-lab.service -p InvocationID --value)"
+            test -n "$invocation"
+            for i in $(seq 1 24); do
+              if journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | python3 -c 'import json,sys,collections; blocks=collections.defaultdict(list); [blocks[r["block_hash"]].append(r) for r in (json.loads(l) for l in sys.stdin if l.startswith("{")) if r.get("kind")=="quote_only_not_execution" and r.get("read_mode")=="multicall" and r.get("execution_verified") is False]; sys.exit(0 if any(len(v)==30 and len({r["quote_token"] for r in v})==3 and len({p for r in v for p in (r["uni_pool"],r["aero_pool"])})==6 for v in blocks.values()) else 1)'; then break; fi
+              sleep 5
+            done
+            systemctl is-active --quiet arbitrage-lab.service
+            journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | python3 -c 'import json,sys,collections; blocks=collections.defaultdict(list); [blocks[r["block_hash"]].append(r) for r in (json.loads(l) for l in sys.stdin if l.startswith("{")) if r.get("kind")=="quote_only_not_execution" and r.get("read_mode")=="multicall" and r.get("execution_verified") is False]; valid=[v for v in blocks.values() if len(v)==30 and len({r["quote_token"] for r in v})==3 and len({p for r in v for p in (r["uni_pool"],r["aero_pool"])})==6]; assert valid; print("FLASHLOAN_UPGRADE_LIVE",json.dumps({"complete_blocks":len(valid),"rows_per_block":30,"pools":6,"latency_ms":valid[-1][0]["sample_latency_ms"]}))'
+            python3 - <<'PY'
+            import json,urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=8) as r: h=json.load(r)
+            assert h.get('ok') is True
+            assert h.get('healthy_free_workers')==5 and h.get('healthy_premium_workers')==5
+            print('BEONMEET_POSTFLIGHT_HEALTHY',True)
+            PY
+            systemctl show arbitrage-lab.service -p ActiveState -p MemoryCurrent -p MemoryMax -p CPUQuotaPerSecUSec
+            trap - EXIT
+            rm -rf "$stage"
+            echo FLASHLOAN_MULTICALL_UPGRADE_COMPLETE
