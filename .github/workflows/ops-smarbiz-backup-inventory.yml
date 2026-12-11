@@ -1,0 +1,42 @@
+name: Smarbiz backup inventory (read only)
+on:
+  push:
+    branches: [ops/smarbiz-backup-inventory-20261211]
+    paths: [.github/workflows/ops-smarbiz-backup-inventory.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect established BeOnMeet host without secrets or data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1;; esac
+            echo INVENTORY_BEGIN
+            df -hP /
+            echo DATABASE_SERVICES
+            systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | grep -Ei 'postgres|mysql|mariadb|mongo|redis|beonmeet|flashloan' || true
+            echo CONTAINERS
+            docker ps --format '{{.Names}} {{.Image}}' || true
+            echo CLIENTS
+            for bin in pg_dump pg_restore mysqldump mariadb-dump sqlite3 mongodump age; do
+              if command -v "$bin" >/dev/null; then echo "$bin available"; fi
+            done
+            echo CANDIDATE_DATABASE_FILES
+            for dir in /opt/beonmeet /opt/flashloan /srv/flashloan; do
+              if [ -d "$dir" ]; then
+                find "$dir" -maxdepth 4 -xdev -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' \) -printf '%p %s bytes\n' | head -n 40 || true
+              fi
+            done
+            echo INVENTORY_END
