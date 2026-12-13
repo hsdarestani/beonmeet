@@ -14,24 +14,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 602909e4f0794f199ab1f06a9ab3afc4fe7783a3
+          ref: f402955e16f72eb9018e25fbc93c86bb15aa797c
           persist-credentials: false
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
-          revision=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
+          revision=f402955e16f72eb9018e25fbc93c86bb15aa797c
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
           docker save "videojob-api:$revision" "videojob-web:$revision" | gzip -1 > ops/images.tgz
           cd ops
-          sha256sum images.tgz stage.sh compose.yml init-db.sh > SHA256SUMS
+          sha256sum images.tgz stage.sh compose.yml public.yml init-db.sh > SHA256SUMS
       - name: Require successful verification on the exact revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=602909e4f0794f199ab1f06a9ab3afc4fe7783a3' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=f402955e16f72eb9018e25fbc93c86bb15aa797c' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
             if [ "$state" = success ]; then exit 0; fi
             if [ "$state" = failure ]; then exit 1; fi
             sleep 10
@@ -60,14 +60,14 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
+          revision=f402955e16f72eb9018e25fbc93c86bb15aa797c
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=d5b749c1a26ce8d85be74c1d4008aaadfe351a83
+          export RELEASE=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "7897b15ce37888e2b551e1a88efe5ead131e4485"
+          test "$(cat previous)" = "d5b749c1a26ce8d85be74c1d4008aaadfe351a83"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
           for attempt in 1 2 3 4 5; do
@@ -123,15 +123,15 @@ jobs:
           
           VJ_REMOTE
           dir=/opt/videojob-staging/releases/$revision
-          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = 'd5b749c1a26ce8d85be74c1d4008aaadfe351a83'; test -s /opt/videojob-staging/.env; mkdir $dir"
-          tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision"
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '602909e4f0794f199ab1f06a9ab3afc4fe7783a3'; test -s /opt/videojob-staging/.env; mkdir $dir"
+          tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml public.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision"
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
+          export RELEASE=f402955e16f72eb9018e25fbc93c86bb15aa797c
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "d5b749c1a26ce8d85be74c1d4008aaadfe351a83"
+          test "$(cat previous)" = "602909e4f0794f199ab1f06a9ab3afc4fe7783a3"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
           for attempt in 1 2 3 4 5; do
