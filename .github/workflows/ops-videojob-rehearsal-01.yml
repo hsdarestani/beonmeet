@@ -1,0 +1,68 @@
+name: VideoJob rehearsal-01
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-rehearsal-01.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Authenticate only to the existing, pinned controller
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          cd /opt/videojob-staging
+          export RELEASE=$(cat current)
+          test "$RELEASE" = "ba46b6a2cb6f01d4b1560753c3a7dd190d6fb72c"
+          project(){ docker compose --env-file .env -p videojob-staging -f "releases/$RELEASE/compose.yml" "$@"; }
+          test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
+          awk '$1>4{exit 1}' /proc/loadavg
+          test "$(project exec -T db psql -U postgres -d videojob -Atc "select count(*) from vj.jobs_profile where sandbox is null and consent_version <> 'synthetic'")" = 0
+          id=videojob-rehearsal-$(openssl rand -hex 6)
+          docker run --rm --detach --name "$id" --network none --cpus .3 --memory 384m --pids-limit 80 --tmpfs /var/lib/postgresql/data:rw,size=180m -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=rehearsal postgis/postgis:16-3.5 >/dev/null
+          trap 'docker stop --time 10 "$id" >/dev/null || true' EXIT
+          for n in {1..50}; do docker exec "$id" pg_isready -h 127.0.0.1 -U postgres -d rehearsal >/dev/null && break; sleep 2; done
+          docker exec "$id" pg_isready -h 127.0.0.1 -U postgres -d rehearsal >/dev/null
+          project exec -T db pg_dump -Fc -U vj_app --schema=vj --no-owner --no-acl videojob | docker run --rm -i --read-only --network none --cap-drop ALL --memory 160m --cpus .25 --pids-limit 15 "videojob-api:$RELEASE" python -c '
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os,sys,hashlib
+          raw=sys.stdin.buffer.read(16777217)
+          assert raw.startswith(b"PGDMP") and len(raw)<=16777216
+          cipher=AESGCM(AESGCM.generate_key(256))
+          nonce=os.urandom(12)
+          encrypted=cipher.encrypt(nonce,raw,None)
+          plain=cipher.decrypt(nonce,encrypted,None)
+          assert hashlib.sha256(raw).digest()==hashlib.sha256(plain).digest()
+          print("VJ AUTHENTICATED_ENCRYPTION_ROUNDTRIP_OK",file=sys.stderr)
+          sys.stdout.buffer.write(plain)
+          ' | docker exec -i "$id" pg_restore --no-owner --no-privileges --exit-on-error -U postgres -d rehearsal
+          test "$(docker exec "$id" psql -U postgres -d rehearsal -Atc "select count(*) from vj.jobs_job j join vj.jobs_company c on c.id=j.company_id where c.sandbox is null and c.approved;")" = 3
+          test "$(docker exec "$id" psql -U postgres -d rehearsal -Atc "select count(*) from vj.jobs_asset where state='ready'")" = 3
+          echo VJ ISOLATED_POSTGRES_RESTORE_OK
+          
+          VJ_REMOTE
