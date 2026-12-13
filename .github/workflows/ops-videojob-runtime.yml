@@ -1,0 +1,47 @@
+name: VideoJob read-only shared capacity
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-runtime.yml]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect established BeOnMeet host without secrets or data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1;; esac
+            python3 - <<'PY'
+            import socket,subprocess,re,json,shutil
+            def get(*args):
+                if not shutil.which(args[0]):return ''
+                return subprocess.run(args,capture_output=True,text=True,timeout=12).stdout.strip()
+            try:print('VJ domain directly on host',socket.gethostbyname('videojob.smarbiz.sbs') in get('hostname','-I').split())
+            except OSError:print('VJ domain unresolved')
+            print('VJ compose',get('docker','compose','version','--short'))
+            print('VJ cgroup',get('docker','info','--format','{{.CgroupVersion}}'))
+            print('VJ firewall',bool(get('nft','list','tables')),get('iptables','-S','INPUT').splitlines()[:1][0].startswith('-P INPUT DROP') if get('iptables','-S','INPUT') else 'unknown')
+            print('VJ flash units', [x.split()[3] for x in get('systemctl','list-units','--all','--no-legend','--no-pager').splitlines() if 'flashloan' in x.lower() and len(x.split())>3])
+            print('VJ flash containers',sum('flash' in x.lower() for x in get('docker','ps','--format','{{.Image}} {{.Names}}').splitlines()))
+            print('VJ proxy host entries',sum('videojob.smarbiz.sbs' in l for l in get('grep','-rh','server_name','/etc/nginx/sites-enabled').splitlines()))
+            print('VJ host backup timer',any('smarbiz' in l for l in get('systemctl','list-timers','--all').splitlines()))
+            for flag,field in [('-u','%idle'),('-r','kbavail'),('-S','kbswpfree')]:
+                values=[] 
+                for l in get('env','LC_ALL=C','sar',flag).splitlines():
+                    row=l.split()
+                    if field in row:i=row.index(field)
+                    elif 'i' in locals() and len(row)>i and row[0][:1].isdigit():
+                        try:values.append(float(row[i]))
+                        except ValueError:pass
+                if values:print('VJ today samples',field,len(values),min(values),max(values))
+            PY
