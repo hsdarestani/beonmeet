@@ -1,0 +1,34 @@
+name: VideoJob read-only shared capacity
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-routing.yml]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect established BeOnMeet host without secrets or data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1;; esac
+            python3 - <<'PY'
+            import subprocess,shutil,pathlib
+            def get(*args):
+                if not shutil.which(args[0]):return ''
+                return subprocess.run(args,capture_output=True,text=True,timeout=12).stdout.strip()
+            print('VJ research unit active',any(' active ' in l and any(k in l.lower() for k in ['arbitrage','flashloan']) for l in get('systemctl','list-units','--all','--no-legend','--no-pager').splitlines()))
+            print('VJ ACME registration present',any(pathlib.Path('/etc/letsencrypt/accounts/acme-v02.api.letsencrypt.org/directory').glob('*/regr.json')))
+            print('VJ exact cert coverage',any('does match' in get('openssl','x509','-noout','-in',str(f),'-checkhost','videojob.smarbiz.sbs') for f in pathlib.Path('/etc/letsencrypt/live').glob('*/cert.pem')))
+            print('VJ proxy include', 'sites-enabled' in pathlib.Path('/etc/nginx/nginx.conf').read_text())
+            print('VJ deployment utilities', {k:bool(shutil.which(k)) for k in ['openssl','certbot','nginx','curl','docker','flock']})
+            PY
