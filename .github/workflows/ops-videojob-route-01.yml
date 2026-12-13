@@ -1,0 +1,66 @@
+name: VideoJob route-01
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-route-01.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Authenticate only to the existing, pinned controller
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          domain=videojob.smarbiz.sbs
+          site=/etc/nginx/sites-available/videojob-staging
+          link=/etc/nginx/sites-enabled/videojob-staging
+          base=/opt/videojob-staging
+          cd "$base"
+          test "$(cat current)" = "ba46b6a2cb6f01d4b1560753c3a7dd190d6fb72c"
+          curl -fsS http://127.0.0.1:18431/api/health/
+          curl -fsS http://127.0.0.1:18432/ >/dev/null
+          test ! -e "$site" && test ! -L "$link" || exit 1
+          nginx -t >/dev/null 2>&1
+          test -z "$(grep -rl 'videojob\.smarbiz\.sbs' /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ || true)"
+          mkdir -p /var/www/videojob-acme/.well-known/acme-challenge
+          cat > "$site" <<'NGINX'
+          server {
+           listen 80;
+           server_name videojob.smarbiz.sbs;
+           access_log off;
+           location ^~ /.well-known/acme-challenge/ { root /var/www/videojob-acme; }
+           location / { return 503; }
+          }
+          NGINX
+          ln -s "$site" "$link"
+          if ! nginx -t >/dev/null 2>&1; then unlink "$link"; exit 1; fi
+          systemctl reload nginx
+          sleep 2
+          test "$(curl -s -H "Host: $domain" -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 503
+          echo VIDEOJOB_CHALLENGE_READY
+          VJ_REMOTE
