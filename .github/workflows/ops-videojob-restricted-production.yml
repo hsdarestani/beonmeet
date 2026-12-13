@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: d5b749c1a26ce8d85be74c1d4008aaadfe351a83
+          ref: 602909e4f0794f199ab1f06a9ab3afc4fe7783a3
           persist-credentials: false
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
-          revision=d5b749c1a26ce8d85be74c1d4008aaadfe351a83
+          revision=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=d5b749c1a26ce8d85be74c1d4008aaadfe351a83' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=602909e4f0794f199ab1f06a9ab3afc4fe7783a3' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
             if [ "$state" = success ]; then exit 0; fi
             if [ "$state" = failure ]; then exit 1; fi
             sleep 10
@@ -60,17 +60,26 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=d5b749c1a26ce8d85be74c1d4008aaadfe351a83
+          revision=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=7897b15ce37888e2b551e1a88efe5ead131e4485
+          export RELEASE=d5b749c1a26ce8d85be74c1d4008aaadfe351a83
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "1e124247d66b4e7c55851689431560277df74c70"
+          test "$(cat previous)" = "7897b15ce37888e2b551e1a88efe5ead131e4485"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
-          test "$(project ps -q | wc -l)" = 5
+          for attempt in 1 2 3 4 5; do
+            service_count="$(project ps -q | wc -l)"
+            test "$service_count" = 5 && break
+            sleep 3
+          done
+          echo VJ SERVICE_COUNT "$service_count"
+          test "$service_count" = 5
+          awk '/MemAvailable/{print "VJ available_mib",int($2/1024)}' /proc/meminfo
+          df -Pk . | awk 'END{print "VJ free_gib",int($4/1048576)}'
+          awk '{print "VJ load", $1, $2, $3}' /proc/loadavg
           test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
           test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
           awk '$1>4{exit 1}' /proc/loadavg
@@ -114,18 +123,27 @@ jobs:
           
           VJ_REMOTE
           dir=/opt/videojob-staging/releases/$revision
-          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '7897b15ce37888e2b551e1a88efe5ead131e4485'; test -s /opt/videojob-staging/.env; mkdir $dir"
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = 'd5b749c1a26ce8d85be74c1d4008aaadfe351a83'; test -s /opt/videojob-staging/.env; mkdir $dir"
           tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision"
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=d5b749c1a26ce8d85be74c1d4008aaadfe351a83
+          export RELEASE=602909e4f0794f199ab1f06a9ab3afc4fe7783a3
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "7897b15ce37888e2b551e1a88efe5ead131e4485"
+          test "$(cat previous)" = "d5b749c1a26ce8d85be74c1d4008aaadfe351a83"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
-          test "$(project ps -q | wc -l)" = 5
+          for attempt in 1 2 3 4 5; do
+            service_count="$(project ps -q | wc -l)"
+            test "$service_count" = 5 && break
+            sleep 3
+          done
+          echo VJ SERVICE_COUNT "$service_count"
+          test "$service_count" = 5
+          awk '/MemAvailable/{print "VJ available_mib",int($2/1024)}' /proc/meminfo
+          df -Pk . | awk 'END{print "VJ free_gib",int($4/1048576)}'
+          awk '{print "VJ load", $1, $2, $3}' /proc/loadavg
           test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
           test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
           awk '$1>4{exit 1}' /proc/loadavg
@@ -174,3 +192,8 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           VJ_LIVE_CHECK=1 npx playwright test staging.spec.ts release.spec.ts
+          VJ_LIVE_AGREEMENT_CHECK=1 npx playwright test staging-agreement.spec.ts
+          for page in terms privacy impressum; do
+            html="$(curl --fail --silent --show-error --retry 2 --max-time 10 "https://videojob.smarbiz.sbs/$page")"
+            grep -q "Entwurf zur Freigabe" <<<"$html"
+          done
