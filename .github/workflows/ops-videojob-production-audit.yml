@@ -1,0 +1,66 @@
+name: VideoJob production configuration audit
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-production-audit.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Authenticate only to the existing, pinned controller
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          cd /opt/videojob-staging
+          export RELEASE="$(cat current)"
+          [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
+          printf 'VJ current %s\n' "$RELEASE"
+          project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
+          project ps --all --format '{{.Service}} {{.State}} {{.Health}}'
+          project exec -T api python - <<'PY'
+          import os
+          groups = {
+              'smtp': ['VJ_EMAIL_HOST', 'VJ_EMAIL_USER', 'VJ_EMAIL_PASSWORD', 'VJ_EMAIL_FROM'],
+              'enrollment': ['VJ_IDENTITY_ORIGIN', 'VJ_PUBLIC_ENROLLMENT', 'VJ_ENROLLMENT_POLICY_VERSION', 'VJ_ENROLLMENT_PRIVACY_URL', 'VJ_ENROLLMENT_TERMS_URL'],
+              'billing': ['VJ_STRIPE_KEY', 'VJ_STRIPE_HOOK', 'VJ_EMPLOYER_PRICE', 'VJ_CANDIDATE_PRICE', 'VJ_POSTING_PRICE', 'VJ_BOOST_PRICE'],
+              'ai': ['VJ_AI_POLICY', 'VJ_AI_OPENAI_KEY', 'VJ_AI_ANTHROPIC_KEY'],
+              'signatures': ['VJ_SIGNATURE_CALLBACK_KEY', 'VJ_SIGNATURE_COUNTRIES'],
+          }
+          for group, names in groups.items():
+              print('VJ', group, ' '.join(f'{name}={bool(os.getenv(name))}' for name in names))
+          print('VJ synthetic_mode', os.getenv('VJ_SANDBOX') == '1')
+          PY
+          if project exec -T worker clamdscan --ping=1 >/dev/null 2>&1; then
+            echo VJ scanner_ready true
+          else
+            echo VJ scanner_ready false
+          fi
+          project exec -T api python manage.py migrate --check </dev/null
+          project exec -T worker celery -A config inspect ping --timeout=6 </dev/null 2>/dev/null | grep -q pong
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["service"]=="videojob" and d["ok"]'
+          VJ_REMOTE
