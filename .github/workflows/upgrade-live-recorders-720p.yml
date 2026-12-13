@@ -1,0 +1,167 @@
+name: Guarded 720p upgrade for five production recording lanes
+on:
+  push:
+    branches: [ops/read-only-capture-quality-audit-20261213]
+    paths: [.github/workflows/upgrade-live-recorders-720p.yml]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Idle-only capacity test and recording profile upgrade
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 6m
+          script: |
+            set -eu
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 20 9
+            python3 - <<'PY'
+            import concurrent.futures, json, os, subprocess, time, urllib.request, re
+            from pathlib import Path
+            names=['beonmeet-worker-five']+[f'beonmeet-isolated-worker-{i}' for i in range(2,6)]
+            ports=[9126,9132,9133,9134,9135]
+            service='beonmeet-controller'
+            dest='/usr/src/app/dist/bots/GoogleMeetBot.js'
+            def cmd(*a,timeout=25,input=None):
+                p=subprocess.run(a,input=input,text=True,capture_output=True,timeout=timeout)
+                if p.returncode: raise RuntimeError(f'command failed: {a[:3]} status {p.returncode}')
+                return p.stdout.strip()
+            def get(url):
+                with urllib.request.urlopen(url,timeout=5) as r: return json.load(r)
+            def mem():
+                return int(next(l.split()[1] for l in Path('/proc/meminfo').read_text().splitlines() if l.startswith('MemAvailable:')))
+            def idle(check_controller=True):
+                if check_controller:
+                    h=get('http://127.0.0.1:8109/health')
+                    assert h.get('ok') and int(h.get('free_worker_endpoints') or 0)==5 and int(h.get('premium_worker_endpoints') or 0)==5
+                    assert all(int(h.get(k) or 0)==0 for k in ('free_queue','premium_queue','active_delivery_jobs','pending_delivery_jobs')), 'controller busy'
+                for p in ports+[9124]:
+                    d=get(f'http://127.0.0.1:{p}/capacity')
+                    d=d.get('data') or d
+                    assert int(d.get('runningJobs') or 0)==0, 'worker busy'
+                    if p in ports: assert int(d.get('availableSlots') or 0)>=1, 'lane not ready'
+            def neighbors():
+                for name in ('camcam-shared-api-1','camcam-shared-pet-1','camcam-shared-archive-1','camcam-shared-petarchive-1'):
+                    assert cmd('docker','inspect','-f','{{.State.Health.Status}}',name)=='healthy'
+            def restart():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                    list(pool.map(lambda n:cmd('docker','restart','--time','15',n,timeout=40),names))
+                for _ in range(30):
+                    try: idle(False); return
+                    except Exception: time.sleep(2)
+                raise RuntimeError('five lanes not ready after restart')
+            def write(path,data):
+                with path.open('wb') as f:
+                    f.write(data); f.flush(); os.fsync(f.fileno())
+            def controller_ready():
+                for _ in range(35):
+                    try:
+                        h=get('http://127.0.0.1:8109/health')
+                        if h.get('ok') and int(h.get('free_worker_endpoints') or 0)==5 and int(h.get('premium_worker_endpoints') or 0)==5 and int(h.get('healthy_free_workers') or 0)==5 and get('https://beonmeet.smarbiz.sbs/health').get('ok'):
+                            return
+                    except Exception: pass
+                    time.sleep(2)
+                raise RuntimeError('controller not healthy')
+            assert (os.cpu_count() or 0)>=7 and mem()>=9*1024*1024, 'insufficient initial resources'
+            print('HEADROOM',os.cpu_count(),mem()//1024,'MiB',flush=True)
+            idle(); neighbors()
+            paths={}; urls=[]
+            for n in names:
+                obj=json.loads(cmd('docker','inspect',n))[0]
+                env=dict(v.split('=',1) for v in obj['Config']['Env'] if '=' in v)
+                assert env.get('BEONMEET_CAPTURE_QUALITY','') in ('','high')
+                url=env['GOOGLE_CHROME_CDP_URL']
+                assert re.fullmatch(r'http://[a-zA-Z0-9._-]+:[0-9]+',url)
+                urls.append(url)
+                source=next(m['Source'] for m in obj['Mounts'] if m['Destination']==dest)
+                p=Path(source).resolve()
+                assert p.is_relative_to(Path('/opt/beonmeet')) and p.is_file()
+                if p not in paths:
+                    raw=p.read_bytes()
+                    a=b"String(captureQuality || 'balanced')"
+                    b=b"captureQuality: process.env.BEONMEET_CAPTURE_QUALITY || 'balanced'"
+                    assert raw.count(a)==1 and raw.count(b)==1, 'unexpected compiled profile'
+                    new=raw.replace(a,b"String(captureQuality || 'high')").replace(b,b"captureQuality: process.env.BEONMEET_CAPTURE_QUALITY || 'high'")
+                    assert b'width: 1280, height: 720, fps: 15' in new
+                    cmd('docker','exec','-i',n,'node','--check',input=new.decode())
+                    paths[p]=(raw,new)
+            assert len(set(urls))==5, 'not five independent browser endpoints'
+            # Test only synthetic pages, not meetings or stored user recordings.
+            js=r"""
+            const {chromium}=require('playwright');
+            const urls=JSON.parse(process.argv[2]);
+            const pages=[];
+            async function main(){
+              await Promise.all(urls.map(async(url,i)=>{
+                const b=await chromium.connectOverCDP(url,{timeout:10000});
+                const p=await b.contexts()[0].newPage(); pages.push(p);
+                await p.evaluate(async(i)=>{
+                  const c=document.createElement('canvas');c.width=1280;c.height=720;document.body.appendChild(c);
+                  const g=c.getContext('2d');const ac=new AudioContext();
+                  const o=ac.createOscillator(),d=ac.createMediaStreamDestination();o.connect(d);o.start();await ac.resume();
+                  const v=c.captureStream(15);const stream=new MediaStream([...v.getVideoTracks(),...d.stream.getAudioTracks()]);
+                  let frames=0,bytes=0,errors=0;
+                  const paint=()=>{g.fillStyle='hsl('+((frames*3+i*40)%360)+',65%,35%)';g.fillRect(0,0,1280,720);g.fillStyle='white';g.fillRect(frames*9%1100,100,150,150);g.font='32px sans-serif';g.fillText('Synthetic QA '+frames,20,50);frames++};
+                  paint();const timer=setInterval(paint,67);
+                  const r=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:1200000,audioBitsPerSecond:96000});
+                  r.ondataavailable=e=>bytes+=e.data.size;r.onerror=()=>errors++;
+                  r.start(1000);
+                  window.qaStop=async()=>{await new Promise(resolve=>{r.onstop=resolve;r.stop()});clearInterval(timer);stream.getTracks().forEach(t=>t.stop());o.stop();await ac.close();return {frames,bytes,errors,width:c.width,height:c.height}};
+                },i);
+              }));
+              await new Promise(r=>setTimeout(r,30000));
+              const results=await Promise.all(pages.map(p=>p.evaluate(()=>window.qaStop())));
+              console.log('SYNTHETIC_720P_RESULTS '+JSON.stringify(results));
+              if(results.length!==5||results.some(r=>r.frames<240||r.bytes<36000||r.errors||r.width!==1280||r.height!==720))throw Error('synthetic load did not pass');
+            }
+            main().then(async()=>{await Promise.allSettled(pages.map(p=>p.close()));process.exit(0)},async e=>{console.error('QA_FAILED '+e.message);await Promise.allSettled(pages.map(p=>p.close()));process.exit(1)});
+            """
+            stopped=False; changed=False
+            try:
+                idle()
+                cmd('systemctl','stop',service); stopped=True
+                idle(False)
+                p=subprocess.Popen(['docker','exec','-i',names[0],'node','-',json.dumps(urls)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                p.stdin.write(js);p.stdin.close()
+                deadline=time.monotonic()+70
+                while p.poll() is None:
+                    if time.monotonic()>deadline or mem()<6500000:
+                        p.kill();raise RuntimeError('QA resource or time safety guard')
+                    neighbors();time.sleep(2)
+                out=p.stdout.read()
+                for line in out.splitlines():
+                    if line.startswith('SYNTHETIC_720P_RESULTS '):print(line,flush=True)
+                assert p.returncode==0, 'synthetic five-lane 720p test failed'
+                print('FIVE_LANE_720P_SHORT_CAPACITY_PASS',flush=True)
+                idle(False); neighbors()
+                changed=True
+                for path,(_,new) in paths.items():write(path,new)
+                restart()
+                for n in names:
+                    src=cmd('docker','exec',n,'cat',dest)
+                    assert "String(captureQuality || 'high')" in src and "captureQuality: process.env.BEONMEET_CAPTURE_QUALITY || 'high'" in src
+                    cmd('docker','exec',n,'node','--check',dest)
+                    print('VERIFIED_720P_PROFILE',n,flush=True)
+                neighbors()
+                cmd('systemctl','start',service);stopped=False
+                controller_ready()
+                print('PRODUCTION_FIVE_LANE_720P_UPGRADE_SUCCESS',flush=True)
+            except Exception:
+                if changed:
+                    if not stopped:
+                        # Do not interrupt a new customer job to roll back.
+                        idle();cmd('systemctl','stop',service);stopped=True;idle(False)
+                    for path,(raw,_) in paths.items():write(path,raw)
+                    restart()
+                    print('ORIGINAL_PROFILE_RESTORED',flush=True)
+                raise
+            finally:
+                if stopped:cmd('systemctl','start',service)
+            PY
