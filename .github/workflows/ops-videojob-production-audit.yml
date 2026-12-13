@@ -1,4 +1,4 @@
-# Recheck before the VideoJob UX promotion.
+# Verify launch prerequisites without exposing deployment configuration.
 name: VideoJob production configuration audit
 on:
   push:
@@ -22,6 +22,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "$VJ_SCOPED_SMTP_HOST" && -n "$VJ_SCOPED_SMTP_USER" && -n "$VJ_SCOPED_SMTP_PASSWORD" && -n "$VJ_SCOPED_SMTP_FROM" ]]; then
+            echo "VJ protected_smtp_config complete"
+          else
+            echo "VJ protected_smtp_config incomplete"
+          fi
+          unset VJ_SCOPED_SMTP_HOST VJ_SCOPED_SMTP_USER VJ_SCOPED_SMTP_PASSWORD VJ_SCOPED_SMTP_FROM
           command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
           config=control/.github/workflows/deploy.yml
           host=$(awk '/^          host: /{print $2;exit}' "$config")
@@ -60,11 +66,13 @@ jobs:
               print("VJ colocated", app, len(app_rows), sum("unhealthy" in r or "restarting" in r for r in app_rows))
           PY
           project ps --all --format '{{.Service}} {{.State}} {{.Health}}'
+          ports=$(ss -H -ltn | awk '$4 ~ /:(25|465|587)$/ {count++} END{print count+0}')
+          echo "VJ colocated_smtp_listener_count $ports"
           project exec -T api python - <<'PY'
           import os
           groups = {
               'smtp': ['VJ_EMAIL_HOST', 'VJ_EMAIL_USER', 'VJ_EMAIL_PASSWORD', 'VJ_EMAIL_FROM'],
-              'enrollment': ['VJ_IDENTITY_ORIGIN', 'VJ_PUBLIC_ENROLLMENT', 'VJ_ENROLLMENT_POLICY_VERSION', 'VJ_ENROLLMENT_PRIVACY_URL', 'VJ_ENROLLMENT_TERMS_URL'],
+              'enrollment': ['VJ_IDENTITY_ORIGIN', 'VJ_PUBLIC_ENROLLMENT', 'VJ_LEGAL_APPROVED_VERSION', 'VJ_ENROLLMENT_POLICY_VERSION', 'VJ_ENROLLMENT_PRIVACY_URL', 'VJ_ENROLLMENT_TERMS_URL'],
               'billing': ['VJ_STRIPE_KEY', 'VJ_STRIPE_HOOK', 'VJ_EMPLOYER_PRICE', 'VJ_CANDIDATE_PRICE', 'VJ_POSTING_PRICE', 'VJ_BOOST_PRICE'],
               'ai': ['VJ_AI_POLICY', 'VJ_AI_OPENAI_KEY', 'VJ_AI_ANTHROPIC_KEY'],
               'signatures': ['VJ_SIGNATURE_CALLBACK_KEY', 'VJ_SIGNATURE_COUNTRIES'],
