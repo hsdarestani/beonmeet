@@ -19,10 +19,14 @@ jobs:
       - name: Authenticate only to the existing, pinned controller
         env:
           SSHPASS: ${{ secrets.PASS }}
+          VJ_SCOPED_SMTP_HOST: ${{ secrets.VJ_EMAIL_HOST }}
+          VJ_SCOPED_SMTP_USER: ${{ secrets.VJ_EMAIL_USER }}
+          VJ_SCOPED_SMTP_PASSWORD: ${{ secrets.VJ_EMAIL_PASSWORD }}
+          VJ_SCOPED_SMTP_FROM: ${{ secrets.VJ_EMAIL_FROM }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -n "$VJ_SCOPED_SMTP_HOST" && -n "$VJ_SCOPED_SMTP_USER" && -n "$VJ_SCOPED_SMTP_PASSWORD" && -n "$VJ_SCOPED_SMTP_FROM" ]]; then
+          if [[ -n "${VJ_SCOPED_SMTP_HOST:-}" && -n "${VJ_SCOPED_SMTP_USER:-}" && -n "${VJ_SCOPED_SMTP_PASSWORD:-}" && -n "${VJ_SCOPED_SMTP_FROM:-}" ]]; then
             echo "VJ protected_smtp_config complete"
           else
             echo "VJ protected_smtp_config incomplete"
