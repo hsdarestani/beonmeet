@@ -41,6 +41,23 @@ jobs:
           [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
           printf 'VJ current %s\n' "$RELEASE"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
+          printf 'VJ previous %s\n' "$(cat previous)"
+          printf 'VJ service_count %s\n' "$(project ps -q | wc -l)"
+          awk '/MemAvailable/{print "VJ available_mib", int($2/1024)}' /proc/meminfo
+          df -Pk . | awk 'END{print "VJ free_gib", int($4/1048576)}'
+          awk '{print "VJ load", $1, $2, $3}' /proc/loadavg
+          python3 - <<'PY'
+          import json,subprocess,urllib.request
+          with urllib.request.urlopen("http://127.0.0.1:8109/health",timeout=8) as response:
+              state = json.load(response)
+          print("VJ controller_ok", bool(state.get("ok")),
+                "free", state.get("healthy_free_workers"),
+                "premium", state.get("healthy_premium_workers"))
+          rows = subprocess.check_output(["docker","ps","--format","{{.Names}} {{.Status}}"],text=True).lower().splitlines()
+          for app in ("beonmeet","rishe","camcam","ordersvesta","orderscutella","bebinkarato"):
+              app_rows = [r for r in rows if app in r.replace("-","").replace("_","")]
+              print("VJ colocated", app, len(app_rows), sum("unhealthy" in r or "restarting" in r for r in app_rows))
+          PY
           project ps --all --format '{{.Service}} {{.State}} {{.Health}}'
           project exec -T api python - <<'PY'
           import os
