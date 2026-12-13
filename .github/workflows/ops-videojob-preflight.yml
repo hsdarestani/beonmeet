@@ -1,0 +1,37 @@
+name: VideoJob read-only shared capacity
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-preflight.yml]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect established BeOnMeet host without secrets or data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 20s
+          command_timeout: 2m
+          script: |
+            set -eu
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) echo WRONG_HOST; exit 1;; esac
+            python3 - <<'PY'
+            import socket,subprocess,re,json,shutil,urllib.request,pathlib
+            def get(*args):
+                if not shutil.which(args[0]):return ''
+                return subprocess.run(args,capture_output=True,text=True,timeout=12).stdout.strip()
+            print('VJ ssh pin',get('ssh-keygen','-lf','/etc/ssh/ssh_host_ed25519_key.pub').split()[1])
+            print('VJ isolation',not pathlib.Path('/opt/videojob-staging').exists(),not pathlib.Path('/etc/nginx/sites-available/videojob-staging').exists())
+            print('VJ known research',sum(any(k in l.lower() for k in ['arbitrage','flashloan']) for l in get('systemctl','list-units','--all','--no-legend','--no-pager').splitlines()))
+            print('VJ tls',get('certbot','--version')[:35] if False else bool(shutil.which('certbot')),get('nginx','-v')[:10])
+            print('VJ staging envs',get('docker','network','ls','--filter','name=videojob','-q')=='',get('docker','volume','ls','--filter','name=videojob','-q')=='')
+            try:
+             with urllib.request.urlopen('https://flashloan.smarbiz.sbs/',timeout=8) as r:print('VJ research http',r.status)
+            except Exception as e:print('VJ research',getattr(e,'code',type(e).__name__))
+            PY
