@@ -1,0 +1,66 @@
+name: VideoJob stage-04
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-stage-04.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/videojob
+          ref: ab1eb2d04394a5f35f46c172fffcf9daf96ad28e
+          persist-credentials: false
+      - name: Prebuild immutable staging images away from the shared host
+        run: |
+          set -eu
+          revision=ab1eb2d04394a5f35f46c172fffcf9daf96ad28e
+          test "$(git rev-parse HEAD)" = "$revision"
+          docker build --quiet -t "videojob-api:$revision" backend
+          docker build --quiet -t "videojob-web:$revision" web
+          docker save "videojob-api:$revision" "videojob-web:$revision" | gzip -1 > ops/images.tgz
+          cd ops
+          sha256sum images.tgz stage.sh compose.yml init-db.sh > SHA256SUMS
+      - name: Require successful verification on the exact revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..36}; do
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=ab1eb2d04394a5f35f46c172fffcf9daf96ad28e' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
+            if [ "$state" = success ]; then exit 0; fi
+            if [ "$state" = failure ]; then exit 1; fi
+            sleep 10
+          done
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Authenticate only to the existing, pinned controller
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          revision=ab1eb2d04394a5f35f46c172fffcf9daf96ad28e
+          dir=/opt/videojob-staging/releases/$revision
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = 'ba46b6a2cb6f01d4b1560753c3a7dd190d6fb72c'; mkdir -p $dir"
+          tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision"
