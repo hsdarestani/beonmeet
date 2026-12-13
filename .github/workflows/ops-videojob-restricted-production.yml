@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 1a2e9b0e6f5b65e7d56f4d699d44a608d5708c3e
+          ref: fa99fbad58016735c15e03ebc5d54088639483dd
           persist-credentials: false
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
-          revision=1a2e9b0e6f5b65e7d56f4d699d44a608d5708c3e
+          revision=fa99fbad58016735c15e03ebc5d54088639483dd
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=1a2e9b0e6f5b65e7d56f4d699d44a608d5708c3e' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=fa99fbad58016735c15e03ebc5d54088639483dd' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
             if [ "$state" = success ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
@@ -60,7 +60,7 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=1a2e9b0e6f5b65e7d56f4d699d44a608d5708c3e
+          revision=fa99fbad58016735c15e03ebc5d54088639483dd
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
@@ -128,7 +128,7 @@ jobs:
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=1a2e9b0e6f5b65e7d56f4d699d44a608d5708c3e
+          export RELEASE=fa99fbad58016735c15e03ebc5d54088639483dd
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
           test "$(cat previous)" = "73fae38ef76464f897ae88f8d7e8d61e1d03a42f"
@@ -192,6 +192,8 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           VJ_LIVE_CHECK=1 VJ_LIVE_AGREEMENT_CHECK=1 npx playwright test staging.spec.ts release.spec.ts staging-agreement.spec.ts
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/support | grep -q 'VideoJob support'
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/account-deletion | grep -q 'Get help accessing your account'
           for page in terms privacy impressum; do
             html="$(curl --fail --silent --show-error --retry 2 --max-time 10 "https://videojob.smarbiz.sbs/$page")"
             grep -q "Entwurf zur Freigabe" <<<"$html"
