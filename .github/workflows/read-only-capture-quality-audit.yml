@@ -1,0 +1,52 @@
+name: Read-only BeOnMeet production capture quality audit
+on:
+  push:
+    branches: [ops/read-only-capture-quality-audit-20261213]
+    paths: [.github/workflows/read-only-capture-quality-audit.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect effective worker configuration without changes
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 2m
+          script: |
+            set -eu
+            python3 - <<'PY'
+            import subprocess, json, re
+            def cmd(*a):
+                return subprocess.check_output(a,text=True,timeout=15)
+            names=cmd('docker','ps','--format','{{.Names}}').splitlines()
+            count=0
+            for name in names:
+                if not name.startswith('beonmeet'):
+                    continue
+                obj=json.loads(cmd('docker','inspect',name))[0]
+                env=dict(x.split('=',1) for x in obj['Config']['Env'] if '=' in x)
+                if 'GOOGLE_CHROME_CDP_URL' not in env:
+                    if 'CHROME_WINDOW_SIZE' in env:
+                        print('CHROME',name,'window',env['CHROME_WINDOW_SIZE'] if re.fullmatch(r'[0-9]+,[0-9]+',env['CHROME_WINDOW_SIZE']) else 'unexpected')
+                    continue
+                count+=1
+                val=env.get('BEONMEET_CAPTURE_QUALITY','')
+                print('WORKER',name,'quality_env',val if val in ('low','balanced','high') else ('unset' if not val else 'unexpected'))
+                try:
+                    src=cmd('docker','exec',name,'cat','/usr/src/app/dist/bots/GoogleMeetBot.js')
+                    for line in src.splitlines():
+                        if 'const qualityName =' in line or 'captureQuality: process.env.BEONMEET_CAPTURE_QUALITY' in line or ('width:' in line and 'video:' in line and 'fps:' in line):
+                            print('PROFILE',line.strip()[:250])
+                    print('PROFILE_OVERLAY', 'present' if 'const recordingQuality =' in src else 'absent')
+                except (subprocess.SubprocessError, OSError):
+                    print('PROFILE_READ_FAILED',name)
+            print('WORKER_COUNT',count)
+            if count == 0:
+                raise SystemExit('No matching running workers')
+            PY
