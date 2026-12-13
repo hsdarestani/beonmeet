@@ -1,0 +1,100 @@
+name: VideoJob https-01
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-https-01.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Authenticate only to the existing, pinned controller
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          domain=videojob.smarbiz.sbs
+          site=/etc/nginx/sites-available/videojob-staging
+          cd /opt/videojob-staging
+          test "$(cat current)" = "ba46b6a2cb6f01d4b1560753c3a7dd190d6fb72c"
+          test "$(readlink /etc/nginx/sites-enabled/videojob-staging)" = "$site"
+          grep -q 'videojob-acme' "$site"
+          for i in {1..30}; do getent ahostsv4 "$domain" >/dev/null && break; sleep 6; done
+          getent ahostsv4 "$domain" >/dev/null || { echo DNS_NOT_VISIBLE; exit 1; }
+          certbot certonly --non-interactive --webroot -w /var/www/videojob-acme -d "$domain" --cert-name "$domain" --keep-until-expiring --deploy-hook 'nginx -t >/dev/null 2>&1 && systemctl reload nginx' >/dev/null 2>&1 || { echo CERTIFICATE_FAILED; exit 1; }
+          echo CERTIFICATE_READY
+          cp "$site" prior-route
+          cat > "$site" <<'NGINX'
+          server {
+           listen 80;
+           server_name videojob.smarbiz.sbs;
+           access_log off;
+           location ^~ /.well-known/acme-challenge/ { root /var/www/videojob-acme; }
+           location / { return 308 https://videojob.smarbiz.sbs$request_uri; }
+          }
+          server {
+           listen 443 ssl;
+           server_name videojob.smarbiz.sbs;
+           ssl_certificate /etc/letsencrypt/live/videojob.smarbiz.sbs/fullchain.pem;
+           ssl_certificate_key /etc/letsencrypt/live/videojob.smarbiz.sbs/privkey.pem;
+           ssl_protocols TLSv1.2 TLSv1.3;
+           access_log off;
+           client_max_body_size 128k;
+           add_header Strict-Transport-Security "max-age=86400" always;
+           add_header X-Content-Type-Options nosniff always;
+           add_header X-Frame-Options DENY always;
+           add_header Referrer-Policy no-referrer always;
+           add_header X-Robots-Tag "noindex, nofollow" always;
+           proxy_set_header Host videojob.smarbiz.sbs;
+           proxy_set_header X-Forwarded-Proto https;
+           proxy_set_header X-Forwarded-For $remote_addr;
+           location ^~ /admin { return 404; }
+           location ^~ /api/ { proxy_pass http://127.0.0.1:18431; }
+           location = /ws/ {
+              proxy_set_header Host videojob.smarbiz.sbs;
+              proxy_set_header X-Forwarded-Proto https;
+              proxy_set_header X-Forwarded-For $remote_addr;
+              proxy_http_version 1.1;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection "upgrade";
+              proxy_read_timeout 1800s;
+              proxy_pass http://127.0.0.1:18431;
+           }
+           location / { proxy_pass http://127.0.0.1:18432; }
+          }
+          NGINX
+          if ! nginx -t >/dev/null 2>&1; then cp prior-route "$site"; exit 1; fi
+          systemctl reload nginx
+          sleep 3
+          curl --resolve "$domain:443:127.0.0.1" -fsS "https://$domain/api/health/"
+          curl --resolve "$domain:443:127.0.0.1" -fsS "https://$domain/" >/dev/null
+          echo HTTPS_READY
+          cat >/etc/cron.d/videojob-staging <<'CRON'
+          17,47 * * * * root cd /opt/videojob-staging && export RELEASE=$(cat current) && docker compose --env-file .env -p videojob-staging -f releases/$RELEASE/compose.yml exec -T api python manage.py clean_demo && docker compose --env-file .env -p videojob-staging -f releases/$RELEASE/compose.yml exec -T api python manage.py clearsessions
+          CRON
+          chmod 644 /etc/cron.d/videojob-staging
+          echo DEMO_CLEANUP_INSTALLED
+          VJ_REMOTE
