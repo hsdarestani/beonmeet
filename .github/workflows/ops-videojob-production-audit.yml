@@ -1,3 +1,4 @@
+# Recheck before the VideoJob UX promotion.
 name: VideoJob production configuration audit
 on:
   push:
