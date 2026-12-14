@@ -1,4 +1,4 @@
-name: Verify live VideoJob public registration and actual verification request
+name: Confirm delivery worker and authorized test account verification
 on:
   push:
     branches: [ops/videojob-readonly-20261213]
@@ -15,9 +15,10 @@ jobs:
         with:
           path: control
           persist-credentials: false
-      - name: Read public server status without redeploying
+      - name: Check live verification processing without sending another email
         env:
           SSHPASS: ${{ secrets.PASS }}
+          TEST_TO: ${{ secrets.VJ_EMAIL_TEST_TO }}
         run: |
           set -euo pipefail
           command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
@@ -37,53 +38,20 @@ jobs:
           cd /opt/videojob-staging
           export RELEASE=dd34490598de31efb50428c364388fe5deba2c3f
           test "$(cat current)" = "$RELEASE"
-          test "$(cat releases/$RELEASE/mode)" = public
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" -f "releases/$RELEASE/public.yml" "$@"; }
-          project ps --format '{{.Service}} {{.State}} {{.Health}}'
-          project exec -T api python manage.py check_public </dev/null
-          project exec -T api python manage.py migrate --check </dev/null
-          if project exec -T worker celery -A config inspect ping --timeout=10 </dev/null 2>/dev/null | grep -q pong; then
-            echo VIDEOJOB_PUBLIC_WORKER_PONG
-          else
-            echo VIDEOJOB_PUBLIC_WORKER_NO_PONG
-            exit 1
-          fi
-          echo VIDEOJOB_PUBLIC_REVISION "$RELEASE"
+          # Only report counts, not job arguments, tokens, email or logs.
+          project logs --since 2026-12-14T14:02:50Z worker 2>&1 | python3 -c 'import sys; l=list(sys.stdin); print("VIDEOJOB_VERIFICATION_TASK_SUCCEEDED",sum("jobs.tasks.deliver_public_link" in s and "succeeded" in s for s in l)); print("VIDEOJOB_MAIL_FAILURES",sum("VideoJob mailbox delivery failed" in s for s in l))'
           VERIFY
-          connect 'bash -se' <<'HEALTH'
-          set -eu
-          python3 - <<'PY'
-          import json,subprocess,urllib.request
-          with urllib.request.urlopen("http://127.0.0.1:8109/health",timeout=8) as response:
-              d=json.load(response)
-              assert d["ok"] and d["healthy_free_workers"]>=5 and d["healthy_premium_workers"]>=5
-          lines=subprocess.check_output(["docker","ps","--format","{{.Names}} {{.Status}}"],text=True).lower().splitlines()
-          for name,count in {"beonmeet":12,"rishe":3,"camcam":8,"ordersvesta":1,"orderscutella":1,"bebinkarato":1}.items():
-              rows=[x for x in lines if name in x.replace("-","").replace("_","")]
-              assert len(rows)>=count and all("unhealthy" not in x and "restarting" not in x for x in rows),name
-          print("VIDEOJOB_COLOCATED_SERVICES_OK")
+          # Account owner may choose to complete the received link. Never read
+          # passwords or tokens and do not create or modify a user.
+          check="$(cat <<'PY'
+          import sys
+          from jobs.models import User,Audit,Profile
+          email=sys.stdin.readline().strip().lower()
+          user=User.objects.filter(username=email,email=email,is_active=True,profile__sandbox=None).first()
+          verified=bool(user and Audit.objects.filter(actor=user,action="email.verified").exists())
+          print("VIDEOJOB_AUTHORIZED_MAILBOX_ACCOUNT_VERIFIED", verified)
           PY
-          HEALTH
-      - name: Verify public live routes and request one actual verification email to the authorized mailbox
-        env:
-          TEST_TO: ${{ secrets.VJ_EMAIL_TEST_TO }}
-        run: |
-          set -euo pipefail
-          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]=="videojob" and d["ok"]'
-          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/ >/dev/null
-          curl -fsSI --max-time 10 https://videojob.smarbiz.sbs/ | grep -qi '^Strict-Transport-Security:'
-          python3 - <<'PY'
-          import http.cookiejar,json,os,urllib.request
-          root="https://videojob.smarbiz.sbs"
-          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-          with client.open(root+"/api/identity/options/",timeout=15) as response:
-              d=json.load(response)
-              assert d["email_links"] and not d["local_signup"] and d["policy"]["version"]=="1.0"
-          with client.open(root+"/api/csrf/",timeout=15) as response:
-              token=json.load(response)["csrf"]
-          body=json.dumps({"email":os.environ["TEST_TO"],"purpose":"verify","language":"en"}).encode()
-          request=urllib.request.Request(root+"/api/identity/request/",data=body,method="POST",headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":root,"Referer":root+"/"})
-          with client.open(request,timeout=15) as response:
-              assert response.status==202 and json.load(response)["accepted"]
-          print("VIDEOJOB_LIVE_VERIFICATION_EMAIL_REQUEST_ACCEPTED")
-          PY
+          )"
+          code=$(printf '%s' "$check" | base64 -w0)
+          printf '%s\n' "$TEST_TO" | connect "set -eu; cd /opt/videojob-staging; export RELEASE=dd34490598de31efb50428c364388fe5deba2c3f; docker compose -p videojob-staging --env-file .env -f releases/\$RELEASE/compose.yml -f releases/\$RELEASE/public.yml exec -T api python manage.py shell --verbosity 0 -c \"\$(printf '%s' '$code' | base64 -d)\""
