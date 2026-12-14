@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 08db3c81d73399875dbf52366bff3049e93af0ff
+          ref: fd057c33f999d19b78529502ddd2cc53fb78296c
           persist-credentials: false
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
-          revision=08db3c81d73399875dbf52366bff3049e93af0ff
+          revision=fd057c33f999d19b78529502ddd2cc53fb78296c
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=08db3c81d73399875dbf52366bff3049e93af0ff' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=fd057c33f999d19b78529502ddd2cc53fb78296c' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
             if [ "$state" = success ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
@@ -60,7 +60,7 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=08db3c81d73399875dbf52366bff3049e93af0ff
+          revision=fd057c33f999d19b78529502ddd2cc53fb78296c
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
@@ -128,7 +128,7 @@ jobs:
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=08db3c81d73399875dbf52366bff3049e93af0ff
+          export RELEASE=fd057c33f999d19b78529502ddd2cc53fb78296c
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
           test "$(cat previous)" = "fa99fbad58016735c15e03ebc5d54088639483dd"
@@ -190,7 +190,7 @@ jobs:
           trap 'rm -rf "$dir"' EXIT
           printf '%s' 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAunFhD/YnCqEr4I/383w/I/QfAkgpLRO+liAGCGlm+DlTZqn8FYFzFWcJNd77MrsmbKBnGRAMUvdlWTvx0HP3urGyeCHSmvzgXbe/W0+MFs5t6pe42gvqJm6L3PF7Us+wv/pW2c/ck+1UHi42vt1YstTzs6gQgNVlLWGSdORnLYiwAbIAjZQ0ctPBz83bYsMl0QsfIefp7+RqVzHmTl1FNN/DkBeGyuaE15GNhnRM7Ovy49dwFTH3dU4YKEwC6zENjDrMwMO3x+42NkKeOdOuDq/RpldmV34r0WD0bly/pIbtcasU+clH/w+7H5SowMTPe+rTyp2lvfEFfABoccQcOmU1h5Q07GKLkeY0NGv1a1oCaX1XC43AZaQx1PVhM3teVpjdTdasEFkore0+LEzq6Y5wETeYUqO3LIFPMnl4AfNpP7ouNaVKWgKdWwH5BHlW9t/BtrsANCFTVK+c1VsMrB7fpUsEqXh0D9nmHtLODevW1KGP4lxIXzrBmY5EOq7bAgMBAAE=' | base64 -d >"$dir/recipient.der"
           openssl pkey -pubin -inform DER -in "$dir/recipient.der" -out "$dir/recipient.pem"
-          receipt=.review-transfer-08db3c81d73399875dbf52366bff3049e93af0ff.sealed
+          receipt=.review-transfer-fd057c33f999d19b78529502ddd2cc53fb78296c.sealed
           if ! test -s "$receipt"; then
             python3 -c 'from secrets import token_urlsafe; import json; print(json.dumps({role:token_urlsafe(34) for role in ("candidate","employer")}))' >"$dir/credentials"
             openssl pkeyutl -encrypt -pubin -inkey "$dir/recipient.pem" -pkeyopt rsa_padding_mode:oaep \
