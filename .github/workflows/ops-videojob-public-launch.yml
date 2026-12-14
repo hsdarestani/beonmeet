@@ -1,0 +1,243 @@
+name: VideoJob public registration cutover
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-public-launch.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/videojob
+          ref: dd34490598de31efb50428c364388fe5deba2c3f
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Reuse exact verified application source and build only the public web mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          old=85a98b0c56321d15c3a8c1d8451ea3d4e8112e32
+          revision=dd34490598de31efb50428c364388fe5deba2c3f
+          test "$(git rev-parse HEAD)" = "$revision"
+          git diff --exit-code "$old" "$revision" -- backend web mobile ops .github
+          gh api repos/hsdarestani/videojob/actions/runs/49297948776 --jq '[.head_sha,.conclusion] | @tsv' | grep -Fx "$old"$'\t'success
+          gh api repos/hsdarestani/beonmeet/actions/runs/49301808586 --jq '.conclusion' | grep -Fx success
+          docker build --quiet --build-arg NEXT_PUBLIC_SANDBOX=0 -t "videojob-web:$revision" web
+          docker save "videojob-web:$revision" | gzip -1 > ops/public-web.tgz
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Apply only VideoJob public configuration after owner confirmed delivery
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+          RESEND_KEY: ${{ secrets.VJ_EMAIL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$RESEND_KEY" =~ ^re_[A-Za-z0-9_-]+$ ]]
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          revision=dd34490598de31efb50428c364388fe5deba2c3f
+          old=85a98b0c56321d15c3a8c1d8451ea3d4e8112e32
+          connect "set -eu; test -d /opt/beonmeet; test \"\$(cat /opt/videojob-staging/current)\" = '$old'; test -s /opt/videojob-staging/.env; mkdir /opt/videojob-staging/releases/$revision"
+          cat > ops/public-init.sh <<'PUBLIC_INIT'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          cd /opt/videojob-staging
+          old=85a98b0c56321d15c3a8c1d8451ea3d4e8112e32
+          new=dd34490598de31efb50428c364388fe5deba2c3f
+          [[ "$(cat current)" == "$old" && "$(cat releases/$old/mode)" == restricted ]]
+          [[ "$(cat previous)" == 9b15ac0abfee1c58455834108ca58b9ab7f29129 ]]
+          exec 8>.release-lock
+          flock -n 8
+          read -r key
+          [[ "$key" =~ ^re_[A-Za-z0-9_-]+$ ]]
+          tmp=$(mktemp -d .public-cutover.XXXXXXXX)
+          cp -p .env "$tmp/original.env"
+          chmod 600 "$tmp/original.env"
+          retired=0
+          drained=0
+          promoted=0
+          oldproject(){ RELEASE="$old" docker compose -p videojob-staging --env-file .env -f "releases/$old/compose.yml" "$@"; }
+          publicproject(){ RELEASE="$new" docker compose -p videojob-staging --env-file "$tmp/public.env" -f "releases/$new/compose.yml" -f "releases/$new/public.yml" "$@"; }
+          restore_script='
+          import json,sys
+          from django.db import transaction
+          from jobs.models import User,Profile,Company
+          from jobs.store_review import REVIEW_TENANT
+          from django.db.models import Q
+          s=json.load(sys.stdin)
+          with transaction.atomic():
+              real=Profile.objects.filter(sandbox=None).exclude(consent_version="synthetic").count()
+              if real!=s["real"]:
+                  raise RuntimeError("New real accounts detected; refusing preview reactivation")
+              candidates=User.objects.filter(pk__in=s["users"],is_staff=False,is_superuser=False).filter(Q(profile__sandbox__isnull=False)|Q(username="studio@example.invalid",profile__consent_version="synthetic")).exclude(profile__sandbox=REVIEW_TENANT)
+              companies=Company.objects.filter(pk__in=s["companies"]).filter(Q(sandbox__isnull=False)|Q(membership__user__username="studio@example.invalid",membership__owner=True)).exclude(sandbox=REVIEW_TENANT).distinct()
+              assert candidates.count()==len(s["users"]) and companies.count()==len(s["companies"])
+              candidates.update(is_active=True)
+              Company.objects.filter(pk__in=companies.values_list("pk",flat=True)).update(approved=True)
+          print("VIDEOJOB_RESTORED_PREVIEW_FLAGS")
+          '
+          cleanup(){
+           code=$?
+           trap - EXIT
+           if [[ $code == 0 || $promoted == 1 || "$(cat current)" == "$new" ]]; then
+             rm -rf "$tmp"
+             exit "$code"
+           fi
+           # A failed pre-public cutover may restore only previously active synthetic
+           # accounts/companies, never real or store-review accounts. No records deleted.
+           flock -n 8 || { echo PUBLIC_CUTOVER_LOCKED_RECOVERY_NEEDED; exit "$code"; }
+           if [[ $retired == 1 ]]; then
+             oldproject stop api worker >/dev/null 2>&1 || true
+             if ! publicproject run --rm --no-deps -T api python manage.py shell --verbosity 0 -c "$restore_script" <"$tmp/retirement.json"; then
+               echo VIDEOJOB_PUBLIC_RECOVERY_REQUIRES_OPERATOR
+               # No unsafe reactivation when real registrations may exist.
+               exit "$code"
+             fi
+           fi
+           cp -p "$tmp/original.env" .env
+           chmod 600 .env
+           if [[ $drained == 1 ]]; then
+             oldproject up -d --no-deps --wait --wait-timeout 150 api worker web
+           fi
+           publicproject stop --timeout 15 scanner >/dev/null 2>&1 || true
+           rm -rf "$tmp"
+           exit "$code"
+          }
+          trap cleanup EXIT
+          # Keep the live .env untouched until the new configuration passes all checks.
+          printf '%s\n' "$key" | python3 -c '
+          from pathlib import Path
+          import sys,re
+          src,dst=sys.argv[1:]
+          key=sys.stdin.readline().strip()
+          assert re.fullmatch(r"re_[A-Za-z0-9_-]+",key)
+          values={"VJ_EMAIL_HOST":"smtp.resend.com","VJ_EMAIL_PORT":"465","VJ_EMAIL_SECURITY":"ssl","VJ_EMAIL_USER":"resend","VJ_EMAIL_PASSWORD":key,"VJ_EMAIL_FROM":"noreply@mail.videojob.smarbiz.sbs","VJ_IDENTITY_ORIGIN":"https://videojob.smarbiz.sbs","VJ_PUBLIC_ENROLLMENT":"1","VJ_ENROLLMENT_POLICY_VERSION":"1.0","VJ_LEGAL_APPROVED_VERSION":"1.0","VJ_SENDER_VERIFIED":"1","VJ_BILLING_LIVE":"0","VJ_BOOST_PRICE":"","VJ_PRODUCTION_TERMS":"","VJ_AI_POLICY":""}
+          lines=Path(src).read_text().splitlines()
+          filtered=[line for line in lines if not any(line.lstrip().startswith(k+"=") for k in values)]
+          Path(dst).write_text("\n".join(filtered+[k+"="+v for k,v in values.items()])+"\n")
+          ' "$tmp/original.env" "$tmp/public.env"
+          unset key
+          chmod 600 "$tmp/public.env"
+          test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
+          test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
+          awk '$1>4{exit 1}' /proc/loadavg
+          cd "releases/$new"
+          sha256sum -c SHA256SUMS
+          nice -n 18 ionice -c3 docker load -i public-web.tgz >/dev/null
+          rm public-web.tgz
+          docker tag "videojob-api:$old" "videojob-api:$new"
+          test "$(docker image inspect -f '{{.Id}}' "videojob-api:$old")" = "$(docker image inspect -f '{{.Id}}' "videojob-api:$new")"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.videojob.sandbox"}}' "videojob-web:$new")" = 0
+          cd ../..
+          publicproject config -q
+          publicproject up -d --no-deps --wait --wait-timeout 420 scanner
+          scanner="$(publicproject ps -q scanner)"
+          test -n "$scanner"
+          docker inspect --format '{{json .HostConfig.PortBindings}}' "$scanner" | python3 -c 'import json,sys; assert not json.load(sys.stdin)'
+          publicproject run --rm --no-deps -T api python manage.py shell --verbosity 0 -c '
+          from jobs.identity import public_policy
+          from jobs.scanner import ready
+          from jobs.billing_gateway import live
+          from django.conf import settings
+          from jobs.models import User
+          from jobs.store_review import REVIEW_ACCOUNTS,reviewer
+          assert public_policy() and settings.EMAIL_SENDER_VERIFIED and ready() and not live()
+          assert all(reviewer(User.objects.get(username=username,is_active=True)) for username in REVIEW_ACCOUNTS.values())
+          print("VIDEOJOB_PUBLIC_PREREQUISITES_OK")
+          '
+          publicproject run --rm --no-deps -T api python manage.py retire_preview
+          # Quiesce the preview backend before retiring fixtures. Capture only reversible
+          # synthetic flags locally under umask 077, preserving the reviewer workspace.
+          drained=1
+          oldproject stop --timeout 20 api worker
+          publicproject run --rm --no-deps -T api python manage.py shell --verbosity 0 -c '
+          import json
+          from jobs.models import User,Profile,Company
+          from jobs.store_review import REVIEW_TENANT
+          from django.db.models import Q
+          studio=User.objects.filter(username="studio@example.invalid",profile__consent_version="synthetic",profile__sandbox=None)
+          users=User.objects.filter(Q(pk__in=studio)|Q(profile__sandbox__isnull=False),is_staff=False,is_superuser=False,is_active=True).exclude(profile__sandbox=REVIEW_TENANT)
+          companies=Company.objects.filter(Q(sandbox__isnull=False)|Q(membership__user__in=studio,membership__owner=True),approved=True).exclude(sandbox=REVIEW_TENANT).distinct()
+          print(json.dumps({"users":list(users.values_list("pk",flat=True)),"companies":list(companies.values_list("pk",flat=True)),"real":Profile.objects.filter(sandbox=None).exclude(consent_version="synthetic").count()}))
+          ' > "$tmp/retirement.json"
+          python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert isinstance(s["users"],list) and isinstance(s["companies"],list) and isinstance(s["real"],int)' "$tmp/retirement.json"
+          retired=1
+          publicproject run --rm --no-deps -T api python manage.py retire_preview --apply
+          publicproject run --rm --no-deps -T api python manage.py check_public
+          # Install the protected configuration atomically; the established stage
+          # script acquires the same host lock and repeats validation before promotion.
+          cp "$tmp/public.env" "$tmp/live.env"
+          chmod 600 "$tmp/live.env"
+          mv "$tmp/live.env" .env
+          flock -u 8
+          bash "releases/$new/stage.sh" "$new" public
+          promoted=1
+          test "$(cat current)" = "$new"
+          test "$(cat releases/$new/mode)" = public
+          echo VIDEOJOB_PUBLIC_CURRENT "$new"
+          liveproject(){ RELEASE="$new" docker compose -p videojob-staging --env-file .env -f "releases/$new/compose.yml" -f "releases/$new/public.yml" "$@"; }
+          liveproject exec -T api python manage.py check_public </dev/null
+          liveproject exec -T worker celery -A config inspect ping --timeout=6 </dev/null 2>/dev/null | grep -q pong
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/identity/options/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["email_links"] is True and d["local_signup"] is False and d["policy"]["version"]=="1.0"; print("VIDEOJOB_PUBLIC_ENROLLMENT_ENABLED")'
+          PUBLIC_INIT
+          bash -n ops/public-init.sh
+          (cd ops; sha256sum public-web.tgz stage.sh compose.yml public.yml init-db.sh public-init.sh > SHA256SUMS)
+          tar -C ops -cf - public-web.tgz stage.sh compose.yml public.yml init-db.sh public-init.sh SHA256SUMS | connect "set -eu; cd /opt/videojob-staging/releases/$revision; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh"
+          printf '%s\n' "$RESEND_KEY" | connect "bash /opt/videojob-staging/releases/$revision/public-init.sh"
+          unset RESEND_KEY
+          connect 'bash -se' <<'HEALTH'
+          set -eu
+          python3 - <<'PY'
+          import json,subprocess,urllib.request
+          with urllib.request.urlopen("http://127.0.0.1:8109/health",timeout=8) as response:
+              d=json.load(response)
+              assert d["ok"] and d["healthy_free_workers"]>=5 and d["healthy_premium_workers"]>=5
+          lines=subprocess.check_output(["docker","ps","--format","{{.Names}} {{.Status}}"],text=True).lower().splitlines()
+          for name,count in {"beonmeet":12,"rishe":3,"camcam":8,"ordersvesta":1,"orderscutella":1,"bebinkarato":1}.items():
+              rows=[x for x in lines if name in x.replace("-","").replace("_","")]
+              assert len(rows)>=count and all("unhealthy" not in x and "restarting" not in x for x in rows),name
+          print("VIDEOJOB_COLOCATED_SERVICES_OK")
+          PY
+          HEALTH
+      - name: Verify public live routes and request one actual verification email to the authorized mailbox
+        env:
+          TEST_TO: ${{ secrets.VJ_EMAIL_TEST_TO }}
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]=="videojob" and d["ok"]'
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/ >/dev/null
+          curl -fsSI --max-time 10 https://videojob.smarbiz.sbs/ | grep -qi '^Strict-Transport-Security:'
+          python3 - <<'PY'
+          import http.cookiejar,json,os,urllib.request
+          root="https://videojob.smarbiz.sbs"
+          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          with client.open(root+"/api/identity/options/",timeout=15) as response:
+              d=json.load(response)
+              assert d["email_links"] and not d["local_signup"] and d["policy"]["version"]=="1.0"
+          with client.open(root+"/api/csrf/",timeout=15) as response:
+              token=json.load(response)["csrf"]
+          body=json.dumps({"email":os.environ["TEST_TO"],"purpose":"verify","language":"en"}).encode()
+          request=urllib.request.Request(root+"/api/identity/request/",data=body,method="POST",headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":root,"Referer":root+"/"})
+          with client.open(request,timeout=15) as response:
+              assert response.status==202 and json.load(response)["accepted"]
+          print("VIDEOJOB_LIVE_VERIFICATION_EMAIL_REQUEST_ACCEPTED")
+          PY
