@@ -14,14 +14,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: a33be53fb350b98d4d40615dcafcae19e444466e
+          ref: f08889b88eda8db12883f447ab14a49f6bbdb142
           persist-credentials: false
       - name: Require successful verification on the exact revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=a33be53fb350b98d4d40615dcafcae19e444466e' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif any(.[]; .status!="completed") then "pending" else "failure" end')
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=f08889b88eda8db12883f447ab14a49f6bbdb142' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif any(.[]; .status!="completed") then "pending" else "failure" end')
             if [ "$state" = success ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
@@ -30,7 +30,7 @@ jobs:
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
-          revision=a33be53fb350b98d4d40615dcafcae19e444466e
+          revision=f08889b88eda8db12883f447ab14a49f6bbdb142
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
@@ -60,11 +60,11 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=a33be53fb350b98d4d40615dcafcae19e444466e
+          revision=f08889b88eda8db12883f447ab14a49f6bbdb142
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=029e7586d175a3f571f6ede6e2bf832aa826c463
+          export RELEASE=a33be53fb350b98d4d40615dcafcae19e444466e
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
           test "$(cat previous)" = "fa99fbad58016735c15e03ebc5d54088639483dd"
@@ -123,15 +123,15 @@ jobs:
           
           VJ_REMOTE
           dir=/opt/videojob-staging/releases/$revision
-          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '029e7586d175a3f571f6ede6e2bf832aa826c463'; test -s /opt/videojob-staging/.env; mkdir $dir"
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = 'a33be53fb350b98d4d40615dcafcae19e444466e'; test -s /opt/videojob-staging/.env; mkdir $dir"
           tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml public.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision restricted"
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=a33be53fb350b98d4d40615dcafcae19e444466e
+          export RELEASE=f08889b88eda8db12883f447ab14a49f6bbdb142
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "029e7586d175a3f571f6ede6e2bf832aa826c463"
+          test "$(cat previous)" = "a33be53fb350b98d4d40615dcafcae19e444466e"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
           for attempt in 1 2 3 4 5; do
@@ -184,36 +184,14 @@ jobs:
           echo VJ HSTS_OK
           test "$(curl -s -o /dev/null -w '%{http_code}' https://videojob.smarbiz.sbs/admin/)" = 404
           echo VJ ADMIN_NOT_PUBLIC
-          (
-            flock -n 7
-            umask 077
-            previous_env=$(mktemp .videojob-policy.prev.XXXXXXXX)
-            next_env=$(mktemp .videojob-policy.next.XXXXXXXX)
-            trap 'rm -f "$previous_env" "$next_env"' EXIT
-            install -m 600 .env "$previous_env"
-            python3 - .env "$next_env" <<'LEGAL_POLICY'
-          import sys
-          from pathlib import Path
-          lines = Path(sys.argv[1]).read_text().splitlines()
-          lines = [line for line in lines if line.partition("=")[0].strip() != "VJ_LEGAL_APPROVED_VERSION"]
-          lines.append("VJ_LEGAL_APPROVED_VERSION=1.0")
-          Path(sys.argv[2]).write_text("\n".join(lines) + "\n")
-          LEGAL_POLICY
-            mv "$next_env" .env
-            if ! project up -d --no-deps --wait --wait-timeout 120 api worker ||
-               ! curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/identity/options/ \
-                  | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["approved_legal_version"]=="1.0" and not p["email_links"]'; then
-              install -m 600 "$previous_env" .env
-              project up -d --no-deps --wait api worker
-              exit 1
-            fi
-            echo VJ LEGAL_APPROVED_VERSION 1.0
-          ) 7>.release-lock
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/identity/options/ \
+            | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["approved_legal_version"]=="1.0" and not p["email_links"] and not p["local_signup"]'
+          echo VJ LEGAL_APPROVED_VERSION 1.0
           VJ_REMOTE
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 2c2b474ab98ff0eeb4128553f5df8a9b92fadba9
+          ref: f08889b88eda8db12883f447ab14a49f6bbdb142
           path: release-smoke
           persist-credentials: false
       - name: Verify public-facing preview and account safeguards
@@ -228,4 +206,5 @@ jobs:
           for page in terms privacy impressum; do
             html="$(curl --fail --silent --show-error --retry 2 --max-time 10 "https://videojob.smarbiz.sbs/$page")"
             grep -q "Version 1.0" <<<"$html"
+            if grep -q "Draft for owner approval" <<<"$html"; then exit 1; fi
           done
