@@ -7,7 +7,7 @@ on:
 permissions: {contents: read}
 concurrency: videojob-staging
 jobs:
-  smtp:
+  read-config:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     environment: videojob-staging
@@ -41,6 +41,7 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           site=/etc/nginx/sites-enabled/videojob-staging
           test -r "$site"
+          export RELEASE="$revision"
           api="$(docker compose -p videojob-staging --env-file .env -f "releases/$revision/compose.yml" ps -q api)"
           test -n "$api"
           python3 - "$site" "$api" <<'PY'
