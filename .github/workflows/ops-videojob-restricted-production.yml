@@ -67,7 +67,7 @@ jobs:
           export RELEASE=a33be53fb350b98d4d40615dcafcae19e444466e
           test "$(cat current)" = "$RELEASE"
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "fa99fbad58016735c15e03ebc5d54088639483dd"
+          test "$(cat previous)" = "029e7586d175a3f571f6ede6e2bf832aa826c463"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
           for attempt in 1 2 3 4 5; do
