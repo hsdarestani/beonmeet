@@ -51,6 +51,19 @@ jobs:
           user=User.objects.filter(username=email,email=email,is_active=True,profile__sandbox=None).first()
           verified=bool(user and Audit.objects.filter(actor=user,action="email.verified").exists())
           print("VIDEOJOB_AUTHORIZED_MAILBOX_ACCOUNT_VERIFIED", verified)
+          # Read only whether the authorized mailbox has a live verification
+          # reference. Never output cache keys, hashes, link tokens or addresses.
+          from django.core.cache import cache
+          from django.utils.timezone import now
+          from redis import Redis
+          from django.conf import settings
+          redis=Redis.from_url(settings.CACHES["default"]["LOCATION"])
+          prefix=cache.make_key("")
+          found=any(cache.get(raw.decode().removeprefix(prefix))==email for raw in redis.scan_iter(match=cache.make_key("enroll.*"),count=100))
+          pending=any(cache.get(raw.decode().removeprefix(prefix))==email for raw in redis.scan_iter(match=cache.make_key("pending-mail.*"),count=100))
+          print("VIDEOJOB_AUTHORIZED_VERIFICATION_REFERENCE_PRESENT",found)
+          print("VIDEOJOB_AUTHORIZED_VERIFICATION_PENDING",pending)
+          print("VIDEOJOB_RESEND_SEND_ATTEMPTS_TODAY",cache.get(f"mail-budget.daily.{now().date().isoformat()}",0))
           PY
           )"
           code=$(printf '%s' "$check" | base64 -w0)
