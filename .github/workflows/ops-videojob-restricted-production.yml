@@ -14,16 +14,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 1920ed996448814cb716ec3d5929a1a5464672a0
+          ref: 9b15ac0abfee1c58455834108ca58b9ab7f29129
           fetch-depth: 5
           persist-credentials: false
       - name: Require successful verification on the exact revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=1920ed996448814cb716ec3d5929a1a5464672a0' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif any(.[]; .status!="completed") then "pending" else "failure" end')
-            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "1920ed996448814cb716ec3d5929a1a5464672a0" ]; then exit 0; fi
+          for i in {1..100}; do
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=9b15ac0abfee1c58455834108ca58b9ab7f29129' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif any(.[]; .status!="completed") then "pending" else "failure" end')
+            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "9b15ac0abfee1c58455834108ca58b9ab7f29129" ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
           done
@@ -31,7 +31,7 @@ jobs:
       - name: Build the verified backend and web images off the shared host
         run: |
           set -eu
-          revision=1920ed996448814cb716ec3d5929a1a5464672a0
+          revision=9b15ac0abfee1c58455834108ca58b9ab7f29129
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet -t "videojob-web:$revision" web
@@ -61,71 +61,7 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
-          revision=1920ed996448814cb716ec3d5929a1a5464672a0
-          connect 'bash -se' <<'VJ_REMOTE'
-          set -eu
-          cd /opt/videojob-staging
-          export RELEASE=93e7ae6b44edc59b39596244f23b26f599bd858c
-          test "$(cat current)" = "$RELEASE"
-          echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "b2812f075148d8b5a10aa08265e311a12b9a0753"
-          echo VJ PREVIOUS_OK "$(cat previous)"
-          project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
-          for attempt in 1 2 3 4 5; do
-            service_count="$(project ps -q | wc -l)"
-            test "$service_count" = 5 && break
-            sleep 3
-          done
-          echo VJ SERVICE_COUNT "$service_count"
-          test "$service_count" = 5
-          awk '/MemAvailable/{print "VJ available_mib",int($2/1024)}' /proc/meminfo
-          df -Pk . | awk 'END{print "VJ free_gib",int($4/1048576)}'
-          awk '{print "VJ load", $1, $2, $3}' /proc/loadavg
-          test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
-          test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
-          awk '$1>4{exit 1}' /proc/loadavg
-          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["service"]=="videojob" and d["ok"]'
-          project ps --all --format '{{.Service}} {{.State}} {{.Health}}'
-          for n in $(project ps -aq); do
-           docker inspect --format 'VJ {{.Name}} {{.State.Status}} oom={{.State.OOMKilled}} restart={{.RestartCount}} exit={{.State.ExitCode}}' "$n"
-          done
-          for port in 18431/api/health/ 18432/; do curl -fsS -m 5 -o /dev/null -w 'VJ HTTP %{http_code}\n' "http://127.0.0.1:$port"; done
-          echo VJ load "$(cut -d" " -f1-3 /proc/loadavg)"
-          free -m |awk '/Swap:/{print "VJ swap free MiB "$4}'
-          project exec -T api python manage.py showmigrations jobs </dev/null
-          free -m |awk '/Mem:/{print "VJ available MiB "$7}'
-          df -BG / | awk 'END{print "VJ available "$4}'
-          docker stats --no-stream --format 'VJ {{.Name}} {{.CPUPerc}} {{.MemUsage}}' $(project ps -q)
-          python3 - <<'PY'
-          import urllib.request,json,subprocess
-          with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=6) as h:
-           d=json.load(h)
-           print('VJ controller',{k:d[k] for k in ['ok','healthy_free_workers','healthy_premium_workers','active_delivery_jobs','pending_delivery_jobs'] if isinstance(d.get(k),(bool,int,float))})
-           assert d.get('ok') and d['healthy_free_workers']>=5 and d['healthy_premium_workers']>=5
-          lines=subprocess.check_output(['docker','ps','--format','{{.Names}} {{.Status}}'],text=True).lower().splitlines()
-          for name in ['beonmeet','rishe','camcam','ordersvesta','orderscutella','bebinkarato']:
-           rows=[l for l in lines if name in l.replace('-','').replace('_','')]
-           print('VJ check',name,len(rows),sum('unhealthy' in l for l in rows))
-           assert len(rows)>={'beonmeet':12,'rishe':3,'camcam':8,'ordersvesta':1,'orderscutella':1,'bebinkarato':1}[name] and all('unhealthy' not in row and 'restarting' not in row for row in rows)
-          research=any(' active ' in l and any(k in l.lower() for k in ['arbitrage','flashloan']) for l in subprocess.check_output(['systemctl','list-units','--all','--no-legend','--no-pager'],text=True).splitlines())
-          print('VJ research active',research)
-          assert research
-          PY
-          test -s /etc/cron.d/videojob-staging
-          test -s /etc/cron.d/videojob-health
-          project exec -T api python manage.py migrate --check </dev/null
-          echo VJ MIGRATIONS_OK
-          project exec -T worker celery -A config inspect ping --timeout=6 </dev/null 2>/dev/null | grep -q pong
-          echo VJ CELERY_PONG
-          curl -fsSI https://videojob.smarbiz.sbs/ | grep -qi '^Strict-Transport-Security:'
-          echo VJ HSTS_OK
-          test "$(curl -s -o /dev/null -w '%{http_code}' https://videojob.smarbiz.sbs/admin/)" = 404
-          echo VJ ADMIN_NOT_PUBLIC
-          
-          VJ_REMOTE
-          dir=/opt/videojob-staging/releases/$revision
-          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '93e7ae6b44edc59b39596244f23b26f599bd858c'; test -s /opt/videojob-staging/.env; mkdir $dir"
-          tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml public.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision restricted"
+          revision=9b15ac0abfee1c58455834108ca58b9ab7f29129
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
@@ -185,6 +121,70 @@ jobs:
           echo VJ HSTS_OK
           test "$(curl -s -o /dev/null -w '%{http_code}' https://videojob.smarbiz.sbs/admin/)" = 404
           echo VJ ADMIN_NOT_PUBLIC
+          
+          VJ_REMOTE
+          dir=/opt/videojob-staging/releases/$revision
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '1920ed996448814cb716ec3d5929a1a5464672a0'; test -s /opt/videojob-staging/.env; mkdir $dir"
+          tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml public.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; bash stage.sh $revision restricted"
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -eu
+          cd /opt/videojob-staging
+          export RELEASE=9b15ac0abfee1c58455834108ca58b9ab7f29129
+          test "$(cat current)" = "$RELEASE"
+          echo VJ CURRENT_OK "$RELEASE"
+          test "$(cat previous)" = "1920ed996448814cb716ec3d5929a1a5464672a0"
+          echo VJ PREVIOUS_OK "$(cat previous)"
+          project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" "$@"; }
+          for attempt in 1 2 3 4 5; do
+            service_count="$(project ps -q | wc -l)"
+            test "$service_count" = 5 && break
+            sleep 3
+          done
+          echo VJ SERVICE_COUNT "$service_count"
+          test "$service_count" = 5
+          awk '/MemAvailable/{print "VJ available_mib",int($2/1024)}' /proc/meminfo
+          df -Pk . | awk 'END{print "VJ free_gib",int($4/1048576)}'
+          awk '{print "VJ load", $1, $2, $3}' /proc/loadavg
+          test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 8388608
+          test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
+          awk '$1>4{exit 1}' /proc/loadavg
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["service"]=="videojob" and d["ok"]'
+          project ps --all --format '{{.Service}} {{.State}} {{.Health}}'
+          for n in $(project ps -aq); do
+           docker inspect --format 'VJ {{.Name}} {{.State.Status}} oom={{.State.OOMKilled}} restart={{.RestartCount}} exit={{.State.ExitCode}}' "$n"
+          done
+          for port in 18431/api/health/ 18432/; do curl -fsS -m 5 -o /dev/null -w 'VJ HTTP %{http_code}\n' "http://127.0.0.1:$port"; done
+          echo VJ load "$(cut -d" " -f1-3 /proc/loadavg)"
+          free -m |awk '/Swap:/{print "VJ swap free MiB "$4}'
+          project exec -T api python manage.py showmigrations jobs </dev/null
+          free -m |awk '/Mem:/{print "VJ available MiB "$7}'
+          df -BG / | awk 'END{print "VJ available "$4}'
+          docker stats --no-stream --format 'VJ {{.Name}} {{.CPUPerc}} {{.MemUsage}}' $(project ps -q)
+          python3 - <<'PY'
+          import urllib.request,json,subprocess
+          with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=6) as h:
+           d=json.load(h)
+           print('VJ controller',{k:d[k] for k in ['ok','healthy_free_workers','healthy_premium_workers','active_delivery_jobs','pending_delivery_jobs'] if isinstance(d.get(k),(bool,int,float))})
+           assert d.get('ok') and d['healthy_free_workers']>=5 and d['healthy_premium_workers']>=5
+          lines=subprocess.check_output(['docker','ps','--format','{{.Names}} {{.Status}}'],text=True).lower().splitlines()
+          for name in ['beonmeet','rishe','camcam','ordersvesta','orderscutella','bebinkarato']:
+           rows=[l for l in lines if name in l.replace('-','').replace('_','')]
+           print('VJ check',name,len(rows),sum('unhealthy' in l for l in rows))
+           assert len(rows)>={'beonmeet':12,'rishe':3,'camcam':8,'ordersvesta':1,'orderscutella':1,'bebinkarato':1}[name] and all('unhealthy' not in row and 'restarting' not in row for row in rows)
+          research=any(' active ' in l and any(k in l.lower() for k in ['arbitrage','flashloan']) for l in subprocess.check_output(['systemctl','list-units','--all','--no-legend','--no-pager'],text=True).splitlines())
+          print('VJ research active',research)
+          assert research
+          PY
+          test -s /etc/cron.d/videojob-staging
+          test -s /etc/cron.d/videojob-health
+          project exec -T api python manage.py migrate --check </dev/null
+          echo VJ MIGRATIONS_OK
+          project exec -T worker celery -A config inspect ping --timeout=6 </dev/null 2>/dev/null | grep -q pong
+          echo VJ CELERY_PONG
+          curl -fsSI https://videojob.smarbiz.sbs/ | grep -qi '^Strict-Transport-Security:'
+          echo VJ HSTS_OK
+          test "$(curl -s -o /dev/null -w '%{http_code}' https://videojob.smarbiz.sbs/admin/)" = 404
+          echo VJ ADMIN_NOT_PUBLIC
           curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/identity/options/ \
             | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["approved_legal_version"]=="1.0" and not p["email_links"] and not p["local_signup"]'
           echo VJ LEGAL_APPROVED_VERSION 1.0
@@ -192,7 +192,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 1920ed996448814cb716ec3d5929a1a5464672a0
+          ref: 9b15ac0abfee1c58455834108ca58b9ab7f29129
           path: release-smoke
           persist-credentials: false
       - name: Verify public-facing preview and account safeguards
