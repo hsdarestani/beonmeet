@@ -1,0 +1,61 @@
+name: Check VideoJob search request logging
+on:
+  workflow_dispatch:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-play-query-logging.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  smtp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Read VideoJob-specific request logging settings
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 \
+            -p "$port" "root@$host" 'bash -se' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/videojob-staging
+          revision="$(cat current)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          site=/etc/nginx/sites-enabled/videojob-staging
+          test -r "$site"
+          api="$(docker compose -p videojob-staging --env-file .env -f "releases/$revision/compose.yml" ps -q api)"
+          test -n "$api"
+          python3 - "$site" "$api" <<'PY'
+          import json, re, subprocess, sys
+          from pathlib import Path
+          site = Path(sys.argv[1]).read_text()
+          commands = json.loads(subprocess.check_output(
+              ["docker", "inspect", "--format", "{{json .Config.Cmd}}", sys.argv[2]], text=True))
+          declared = re.findall(r"^\s*access_log\s+([^;]+);", site, re.M)
+          # Only configuration flags are reported. Do not inspect request logs.
+          print("VIDEOJOB_SEARCH_LOGGING", json.dumps({
+              "site_access_logs_disabled": bool(declared) and all(value == "off" for value in declared),
+              "site_includes_other_rules": bool(re.search(r"^\s*include\s", site, re.M)),
+              "explicit_api_access_log_option": any("--access-log" in value for value in commands),
+              "explicit_api_verbosity_option": any("--verbosity" in value or value == "-v" for value in commands),
+          }, sort_keys=True))
+          PY
+          REMOTE
