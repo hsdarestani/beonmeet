@@ -1,0 +1,97 @@
+name: VideoJob production scanner preflight
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-scanner-preflight.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Verify the existing private scanner without changing the public application
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+          VJ_SCOPED_SMTP_HOST: ${{ secrets.VJ_EMAIL_HOST }}
+          VJ_SCOPED_SMTP_USER: ${{ secrets.VJ_EMAIL_USER }}
+          VJ_SCOPED_SMTP_PASSWORD: ${{ secrets.VJ_EMAIL_PASSWORD }}
+          VJ_SCOPED_SMTP_FROM: ${{ secrets.VJ_EMAIL_FROM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${VJ_SCOPED_SMTP_HOST:-}" && -n "${VJ_SCOPED_SMTP_USER:-}" && -n "${VJ_SCOPED_SMTP_PASSWORD:-}" && -n "${VJ_SCOPED_SMTP_FROM:-}" ]]; then
+            echo "VJ protected_smtp_config complete"
+          else
+            echo "VJ protected_smtp_config incomplete"
+          fi
+          unset VJ_SCOPED_SMTP_HOST VJ_SCOPED_SMTP_USER VJ_SCOPED_SMTP_PASSWORD VJ_SCOPED_SMTP_FROM
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'test -d /opt/beonmeet && test -d /etc/nginx/sites-enabled'
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          cd /opt/videojob-staging
+          export RELEASE="$(cat current)"
+          [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
+          exec 8>.release-lock
+          flock -n 8
+          compose="releases/$RELEASE/compose.yml"
+          overlay="releases/$RELEASE/public.yml"
+          test -s "$compose" && test -s "$overlay"
+          test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 12582912
+          test "$(df -Pk . | awk 'END{print $4}')" -gt 31457280
+          awk '$1>4{exit 1}' /proc/loadavg
+          application_ids="$(docker compose -p videojob-staging --env-file .env -f "$compose" ps -q api worker web db queue | sort)"
+          test "$(printf '%s\n' "$application_ids" | wc -l)" = 5
+          project(){ docker compose -p videojob-staging --env-file .env -f "$compose" -f "$overlay" "$@"; }
+          project config -q
+          cleanup(){ project stop --timeout 15 scanner >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          project up -d --no-deps --wait --wait-timeout 420 scanner
+          scanner="$(project ps -q scanner)"
+          test -n "$scanner"
+          docker inspect --format '{{json .HostConfig.PortBindings}}' "$scanner" | python3 -c 'import json,sys; assert not json.load(sys.stdin)'
+          project run --rm --no-deps --entrypoint python api - <<"PY"
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from jobs.scanner import inspect_upload, ready
+
+          assert ready(), "No response from the private scanner"
+          with TemporaryDirectory() as work:
+              sample = Path(work) / "preflight"
+              sample.write_bytes(b"VideoJob clean scanner preflight sample")
+              inspect_upload(sample)
+
+              # The standard harmless antivirus verification signature.
+              sample.write_bytes(
+                  b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+              )
+              try:
+                  inspect_upload(sample)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("Private scanner did not reject the standard test file")
+          print("VJ_SCANNER_PREFLIGHT clean=accepted standard_test=blocked exposed_ports=0")
+          PY
+          cleanup
+          trap - EXIT
+          test "$application_ids" = "$(docker compose -p videojob-staging --env-file .env -f "$compose" ps -q api worker web db queue | sort)"
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/api/health/ | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ok"] and p["service"]=="videojob"'
+          VJ_REMOTE
