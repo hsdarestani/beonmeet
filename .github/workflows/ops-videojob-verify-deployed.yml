@@ -1,0 +1,32 @@
+name: Verify the deployed VideoJob preview without redeploying
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-verify-deployed.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/videojob
+          ref: e633befbcd5b79e0e9cb3eb175c95f14d8024baa
+          path: release-smoke
+          persist-credentials: false
+      - name: Verify public-facing preview and account safeguards
+        working-directory: release-smoke/web
+        run: |
+          npm ci
+          npx playwright install chromium
+          VJ_LIVE_CHECK=1 VJ_LIVE_AGREEMENT_CHECK=1 npx playwright test staging.spec.ts release.spec.ts staging-agreement.spec.ts
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/support | grep -q 'VideoJob support'
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/account-deletion | grep -q 'Get help accessing your account'
+          curl -fsS --max-time 10 https://videojob.smarbiz.sbs/privacy | grep -q 'Verantwortliche und Kontakt'
+          for page in terms privacy impressum; do
+            html="$(curl --fail --silent --show-error --retry 2 --max-time 10 "https://videojob.smarbiz.sbs/$page")"
+            grep -q "Version 1.0" <<<"$html"
+            if grep -Eq "Draft for approval|Entwurf zur Freigabe" <<<"$html"; then exit 1; fi
+          done
