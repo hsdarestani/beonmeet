@@ -1,0 +1,76 @@
+name: Check VideoJob Resend SMTP from the production worker network
+on:
+  workflow_dispatch:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-resend-smtp-check.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  smtp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Verify the dedicated sender with one authorized test message
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+          RESEND_KEY: ${{ secrets.VJ_EMAIL_PASSWORD }}
+          TEST_TO: ${{ secrets.VJ_EMAIL_TEST_TO }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$RESEND_KEY" || -z "$TEST_TO" ]]; then
+            echo "VideoJob SMTP requires the scoped sending key and an authorized test mailbox."
+            exit 0
+          fi
+          [[ "$RESEND_KEY" =~ ^re_[A-Za-z0-9_-]+$ && "$TEST_TO" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          probe="$(cat <<'PY'
+          import smtplib
+          import ssl
+          import sys
+          from email.message import EmailMessage
+          from django.core.validators import validate_email
+
+          key, recipient = (sys.stdin.readline().rstrip("\n") for _ in range(2))
+          validate_email(recipient)
+          message = EmailMessage()
+          message["From"] = "noreply@mail.videojob.smarbiz.sbs"
+          message["To"] = recipient
+          message["Subject"] = "VideoJob sender verification"
+          message.set_content("VideoJob connected to its dedicated transactional sender.")
+          try:
+              with smtplib.SMTP_SSL("smtp.resend.com", 465, context=ssl.create_default_context(), timeout=12) as client:
+                  client.login("resend", key)
+                  if client.send_message(message):
+                      raise RuntimeError("Recipient refused")
+          except (OSError, smtplib.SMTPException, RuntimeError) as exc:
+              raise SystemExit("VideoJob SMTP probe failed: " + type(exc).__name__) from None
+          print("VIDEOJOB_SMTP_ACCEPTED")
+          PY
+          )"
+          program="$(printf '%s' "$probe" | base64 -w0)"
+          printf '%s\n%s\n' "$RESEND_KEY" "$TEST_TO" | sshpass -e ssh \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 \
+            -p "$port" "root@$host" "set -eu
+            cd /opt/videojob-staging
+            export RELEASE=\$(cat current)
+            [[ \$RELEASE =~ ^[0-9a-f]{40}\$ ]]
+            docker compose -p videojob-staging --env-file .env -f \"releases/\$RELEASE/compose.yml\" \
+              -f \"releases/\$RELEASE/public.yml\" run --rm --no-deps -T worker \
+              python -c \"\$(printf '%s' '$program' | base64 -d)\""
