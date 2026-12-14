@@ -1,4 +1,5 @@
 name: Check VideoJob Resend SMTP from the production worker network
+# Owner configured dedicated sending credential and authorized test mailbox.
 on:
   workflow_dispatch:
   push:
