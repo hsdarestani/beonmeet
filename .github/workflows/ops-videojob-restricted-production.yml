@@ -16,6 +16,17 @@ jobs:
           repository: hsdarestani/videojob
           ref: a33be53fb350b98d4d40615dcafcae19e444466e
           persist-credentials: false
+      - name: Require successful verification on the exact revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..60}; do
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=a33be53fb350b98d4d40615dcafcae19e444466e' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif any(.[]; .status!="completed") then "pending" else "failure" end')
+            if [ "$state" = success ]; then exit 0; fi
+            case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
+            sleep 10
+          done
+          exit 1
       - name: Prebuild release images away from the shared host
         run: |
           set -eu
@@ -26,17 +37,6 @@ jobs:
           docker save "videojob-api:$revision" "videojob-web:$revision" | gzip -1 > ops/images.tgz
           cd ops
           sha256sum images.tgz stage.sh compose.yml public.yml init-db.sh > SHA256SUMS
-      - name: Require successful verification on the exact revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in {1..60}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=a33be53fb350b98d4d40615dcafcae19e444466e' --jq '.workflow_runs[] | select(.name=="VideoJob verification") | .conclusion' | head -1)
-            if [ "$state" = success ]; then exit 0; fi
-            case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
-            sleep 10
-          done
-          exit 1
       - uses: actions/checkout@v4
         with:
           path: control
@@ -210,9 +210,15 @@ jobs:
             echo VJ LEGAL_APPROVED_VERSION 1.0
           ) 7>.release-lock
           VJ_REMOTE
+      - uses: actions/checkout@v4
+        with:
+          repository: hsdarestani/videojob
+          ref: 2c2b474ab98ff0eeb4128553f5df8a9b92fadba9
+          path: release-smoke
+          persist-credentials: false
       - name: Verify public-facing preview and account safeguards
+        working-directory: release-smoke/web
         run: |
-          cd web
           npm ci
           npx playwright install --with-deps chromium
           VJ_LIVE_CHECK=1 VJ_LIVE_AGREEMENT_CHECK=1 npx playwright test staging.spec.ts release.spec.ts staging-agreement.spec.ts
