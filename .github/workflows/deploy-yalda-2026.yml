@@ -1,4 +1,4 @@
-name: Yalda 2026 guarded release and redirect verification
+name: Yalda 2026 live price verification and customer notification
 on:
   push:
     branches: [campaign/yalda-2026]
