@@ -1,4 +1,4 @@
-name: VideoJob isolated presentation data
+name: VideoJob isolated presentation data and media enrichment
 on:
   push:
     branches: [ops/videojob-readonly-20261213]
