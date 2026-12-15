@@ -61,9 +61,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "plan_monthly": "۱ ماهه · ۱۹۸ هزار تومان",
         "plan_quarterly": "۳ ماهه · ۴۹۹ هزار تومان",
         "plan_halfyear": "۶ ماهه · ۷۹۹ هزار تومان",
-        "plan_basic": "➕ خرید ۲ ساعت ضبط · ۱۴۹٬۰۰۰ تومان",
-        "plan_pro": "➕ خرید ۶ ساعت ضبط · ۲۴۹٬۰۰۰ تومان",
-        "plan_business": "➕ خرید ۱۵ ساعت ضبط · ۴۹۹٬۰۰۰ تومان",
+        "plan_basic": "➕ خرید ۲ ساعت ضبط · {price} تومان",
+        "plan_pro": "➕ خرید ۶ ساعت ضبط · {price} تومان",
+        "plan_business": "➕ خرید ۱۵ ساعت ضبط · {price} تومان",
         "paid_quota_reached": "⏱ موجودی ساعت ضبط کافی نیست؛ می‌توانی هر زمان دوباره ساعت بخری و به اعتبار قبلی اضافه کنی.",
         "quota_remaining": "⏱ موجودی اعتبار ضبط: {minutes} دقیقه",
         "quota_legacy": "شرایط ویژه اشتراک قدیمی تا تاریخ پایان آن حفظ شده است.",
@@ -151,9 +151,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "plan_monthly": "1 month · 198,000 toman",
         "plan_quarterly": "3 months · 499,000 toman",
         "plan_halfyear": "6 months · 799,000 toman",
-        "plan_basic": "➕ Buy 2 recording hours · 149,000 toman",
-        "plan_pro": "➕ Buy 6 recording hours · 249,000 toman",
-        "plan_business": "➕ Buy 15 recording hours · 499,000 toman",
+        "plan_basic": "➕ Buy 2 recording hours · {price} toman",
+        "plan_pro": "➕ Buy 6 recording hours · {price} toman",
+        "plan_business": "➕ Buy 15 recording hours · {price} toman",
         "paid_quota_reached": "⏱ You do not have enough recording credit. Buy more hours any time and they will add to your balance.",
         "quota_remaining": "⏱ Recording credit balance: {minutes} minutes",
         "quota_legacy": "Your original legacy subscription rights remain active until their previously agreed expiry.",
@@ -241,9 +241,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "plan_monthly": "1 Monat · 198.000 Toman",
         "plan_quarterly": "3 Monate · 499.000 Toman",
         "plan_halfyear": "6 Monate · 799.000 Toman",
-        "plan_basic": "➕ 2 Aufnahmestunden kaufen · 149.000 Toman",
-        "plan_pro": "➕ 6 Aufnahmestunden kaufen · 249.000 Toman",
-        "plan_business": "➕ 15 Aufnahmestunden kaufen · 499.000 Toman",
+        "plan_basic": "➕ 2 Aufnahmestunden kaufen · {price} Toman",
+        "plan_pro": "➕ 6 Aufnahmestunden kaufen · {price} Toman",
+        "plan_business": "➕ 15 Aufnahmestunden kaufen · {price} Toman",
         "paid_quota_reached": "⏱ Dein Aufnahmeguthaben reicht nicht aus. Kaufe jederzeit weitere Stunden dazu.",
         "quota_remaining": "⏱ Aufnahmezeitguthaben: {minutes} Minuten",
         "quota_legacy": "Deine bestehenden alten Aborechte gelten bis zum bisherigen Ablaufdatum.",
@@ -376,6 +376,17 @@ def tr(language: str, key: str, **kwargs: Any) -> str:
     template = MESSAGES.get(lang, MESSAGES[DEFAULT_LANGUAGE]).get(key)
     if template is None:
         template = MESSAGES[DEFAULT_LANGUAGE].get(key, key)
+    if key in ('plan_basic', 'plan_pro', 'plan_business'):
+        from billing_policy import plan_price
+        amount = kwargs.pop('price', None)
+        if amount is None:
+            amount = plan_price(key[5:])
+        formatted = f'{int(amount):,}'
+        if lang == 'fa':
+            formatted = formatted.translate(str.maketrans('0123456789,', '۰۱۲۳۴۵۶۷۸۹٬'))
+        elif lang == 'de':
+            formatted = formatted.replace(',', '.')
+        kwargs['price'] = formatted
     return template.format(**kwargs)
 
 
