@@ -17,7 +17,7 @@ EN = dict(title="BeOnMeet | Record Google Meet in Telegram", context="Google Mee
           headline="Meet now.", accent="Replay later.", intro="Send your Google Meet link to BeOnMeet. Get the recording in your Telegram chat when the meeting ends.",
           how="How it works", pricing="Recording hours", faq="Questions", start="Open Telegram",
           skip="Skip to content", nav="Main navigation", howtitle="From meeting link to recording.",
-          pricetitle="Choose your recording hours.", creditintro="Top up once and use your hours across meetings. Your unused hours never expire.",
+          pricetitle="Yalda celebration — 50% off all recording hours!", creditintro="Top up once and use your hours across meetings. Your unused hours never expire.",
           billing="Only verified time from delivered recordings is deducted, up to your available balance.",
           faqtitle="Before you record", example="Delivery preview", sample="Meeting recording", preview="Illustration of a recording delivered to Telegram",
           terms="Terms of service", privacy="Privacy policy", hours="hours", unit="toman",
@@ -32,7 +32,7 @@ FA = dict(title="BeOnMeet | ضبط گوگل میت در تلگرام", context="
           headline="الان جلسه داری؟", accent="بعداً مرورش کن.", intro="لینک گوگل میت را برای ربات BeOnMeet بفرست. بعد از جلسه، ویدیوی ضبط‌شده را در همان گفت‌وگوی تلگرام تحویل بگیر.",
           how="روش استفاده", pricing="ساعت‌های ضبط", faq="پرسش‌ها", start="شروع در تلگرام",
           skip="رفتن به محتوای اصلی", nav="فهرست اصلی", howtitle="از لینک جلسه تا فایل ضبط‌شده",
-          pricetitle="چند ساعت ضبط نیاز داری؟", creditintro="اعتبار را یک‌بار بخر و بین جلسه‌ها تقسیم کن. ساعت‌های باقی‌مانده تاریخ انقضا ندارند.",
+          pricetitle="🍉 جشنواره یلدا؛ ۵۰٪ تخفیف تمام بسته‌های ضبط!", creditintro="اعتبار را یک‌بار بخر و بین جلسه‌ها تقسیم کن. ساعت‌های باقی‌مانده تاریخ انقضا ندارند.",
           billing="فقط مدت تأییدشدهٔ ضبط‌های تحویل‌شده از اعتبارت کم می‌شود، تا سقف موجودی.",
           faqtitle="پیش از شروع ضبط", example="نمونهٔ تحویل در تلگرام", sample="فایل ضبط جلسه", preview="نمایش نمونهٔ فایل ضبط جلسه",
           terms="شرایط استفاده", privacy="حریم خصوصی", hours="ساعت", unit="تومان",
@@ -58,6 +58,7 @@ def render_landing(lang):
     for code in PUBLIC_PLAN_CODES:
         plan = PUBLIC_PLANS[code]
         cards.append(f'<article class="plan"><h3>{number(plan["quota_minutes"] // 60)} {copy["hours"]}</h3>'
+                     f'<p><del>{number(plan["original_price"])} {copy["unit"]}</del></p>'
                      f'<strong>{number(plan["price"])} <small>{copy["unit"]}</small></strong></article>')
     steps = []
     for (heading, body), icon in zip(copy["steps"], ICONS):
