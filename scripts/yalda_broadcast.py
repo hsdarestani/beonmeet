@@ -1,7 +1,7 @@
 """Single campaign, local protected delivery ledger, no user identifiers in CI logs."""
 import json, os, sqlite3, time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import httpx
 import admin_panel as admin
 from billing_policy import PUBLIC_PLAN_CODES, plan_price, yalda_active
@@ -42,9 +42,20 @@ try:
             assert response.status_code==200 and response.json()["amount_toman"]==amount
         stage="gateway_redirect"
         response=client.get("https://pay.hamooncloud.ir/payments/beonmeet/start",params={"intent":intents[0]})
-        location=urlparse(response.headers.get("location",""))
-        print("YALDA_GATEWAY_STATUS",response.status_code,"zibal_redirect",bool(location.hostname and (location.hostname=="zibal.ir" or location.hostname.endswith(".zibal.ir"))),flush=True)
-        assert response.status_code in (301,302,303,307,308) and location.scheme=="https" and (location.hostname=="zibal.ir" or (location.hostname or "").endswith(".zibal.ir")), "Payment gateway did not redirect to Zibal"
+        # Follow only same-origin intermediary redirects; stop before loading the provider.
+        for hop in range(4):
+            assert response.status_code in (301,302,303,307,308), "No checkout redirect"
+            target=urljoin(str(response.url),response.headers.get("location",""))
+            location=urlparse(target)
+            host=location.hostname or ""
+            print("YALDA_GATEWAY_HOP",hop,response.status_code,host,flush=True)
+            assert location.scheme=="https"
+            if host=="zibal.ir" or host.endswith(".zibal.ir"):
+                break
+            assert host=="pay.hamooncloud.ir", "Unknown payment destination"
+            response=client.get(target)
+        else:
+            raise AssertionError("No verified provider redirect")
 except Exception as exc:
     print("YALDA_BROADCAST_NOT_SENT_CHECKOUT_UNVERIFIED",stage,type(exc).__name__,flush=True)
     raise SystemExit(2)
