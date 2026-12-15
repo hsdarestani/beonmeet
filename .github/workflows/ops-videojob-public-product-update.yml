@@ -8,13 +8,13 @@ concurrency: videojob-staging
 jobs:
   staging:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 35
     environment: videojob-staging
     steps:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: 84f2e875f61702b8fda557e7a5ead8b2bfac16b4
+          ref: 31f55f449d89b32dc27c4416c6bab412d827d46a
           fetch-depth: 5
           persist-credentials: false
       - name: Require successful verification on the exact revision
@@ -22,8 +22,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..100}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=84f2e875f61702b8fda557e7a5ead8b2bfac16b4' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif length==0 or any(.[]; .status!="completed") then "pending" else "failure" end')
-            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "84f2e875f61702b8fda557e7a5ead8b2bfac16b4" ]; then exit 0; fi
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=31f55f449d89b32dc27c4416c6bab412d827d46a' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif length==0 or any(.[]; .status!="completed") then "pending" else "failure" end')
+            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "31f55f449d89b32dc27c4416c6bab412d827d46a" ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
           done
@@ -31,7 +31,7 @@ jobs:
       - name: Build the verified backend and web images off the shared host
         run: |
           set -eu
-          revision=84f2e875f61702b8fda557e7a5ead8b2bfac16b4
+          revision=31f55f449d89b32dc27c4416c6bab412d827d46a
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet --build-arg NEXT_PUBLIC_SANDBOX=0 -t "videojob-web:$revision" web
@@ -61,11 +61,11 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/videojob-staging && test -d /etc/nginx/sites-enabled'
-          revision=84f2e875f61702b8fda557e7a5ead8b2bfac16b4
+          revision=31f55f449d89b32dc27c4416c6bab412d827d46a
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=6a3a92ce6e9881452606fe80320f10dcc6bbc7e2
+          export RELEASE=84f2e875f61702b8fda557e7a5ead8b2bfac16b4
           test "$(cat current)" = "$RELEASE"
           test "$(cat releases/$RELEASE/mode)" = public
           echo VJ CURRENT_OK "$RELEASE"
@@ -115,16 +115,16 @@ jobs:
           
           VJ_REMOTE
           dir=/opt/videojob-staging/releases/$revision
-          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '6a3a92ce6e9881452606fe80320f10dcc6bbc7e2'; test -s /opt/videojob-staging/.env; mkdir $dir"
+          connect "set -eu; umask 077; test \"\$(cat /opt/videojob-staging/current)\" = '84f2e875f61702b8fda557e7a5ead8b2bfac16b4'; test -s /opt/videojob-staging/.env; mkdir $dir"
           tar -C ops -cf - images.tgz stage.sh init-db.sh compose.yml public.yml SHA256SUMS | connect "set -eu; cd $dir; umask 077; tar -xf -; sha256sum -c SHA256SUMS; chmod 644 init-db.sh; VJ_DISK_FLOOR_GIB=25 bash stage.sh $revision public"
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=84f2e875f61702b8fda557e7a5ead8b2bfac16b4
+          export RELEASE=31f55f449d89b32dc27c4416c6bab412d827d46a
           test "$(cat current)" = "$RELEASE"
           test "$(cat releases/$RELEASE/mode)" = public
           echo VJ CURRENT_OK "$RELEASE"
-          test "$(cat previous)" = "6a3a92ce6e9881452606fe80320f10dcc6bbc7e2"
+          test "$(cat previous)" = "84f2e875f61702b8fda557e7a5ead8b2bfac16b4"
           echo VJ PREVIOUS_OK "$(cat previous)"
           project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" -f "releases/$RELEASE/public.yml" "$@"; }
           for attempt in 1 2 3 4 5; do
@@ -175,3 +175,5 @@ jobs:
           project exec -T api python manage.py shell --verbosity 0 -c "from jobs.scanner import ready; assert ready()" </dev/null
           echo VJ PUBLIC_PRODUCT_UPDATE_OK
           VJ_REMOTE
+          tar -C control -cf - scripts/videojob-six-flow-employer-clips.py Lagerist_Employer.mp4 Servicekraft_Employer.mp4 Kuechenhilfe_Employer.mp4 Housekeeping_Employer.mp4 FrontOffice_Employer.mp4 MFA_Employer.mp4 | connect 'set -eu; cd /opt/videojob-staging; exec 8>.release-lock; flock -w 120 8; export RELEASE=$(cat current); test "$RELEASE" = "31f55f449d89b32dc27c4416c6bab412d827d46a"; test "$(cat releases/$RELEASE/mode)" = public; docker compose -p videojob-staging --env-file .env -f releases/$RELEASE/compose.yml -f releases/$RELEASE/public.yml exec -T worker sh -ec '"'"'umask 077; tmp=$(mktemp -d); trap "rm -rf -- \"$tmp\"" EXIT; tar -xf - -C "$tmp"; VJ_MEDIA_DIR="$tmp" python manage.py shell --verbosity 0 < "$tmp/scripts/videojob-six-flow-employer-clips.py"'"'"'; test "$(cat current)" = "$RELEASE"'
+          curl -fsS --max-time 15 https://videojob.smarbiz.sbs/api/health/
