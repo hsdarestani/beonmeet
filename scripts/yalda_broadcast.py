@@ -29,18 +29,24 @@ if not ids:
 probe_id="0"
 intents=[]
 try:
+    stage="create_intent"
     with httpx.Client(timeout=20,follow_redirects=False) as client:
         for code,amount in zip(PUBLIC_PLAN_CODES,expected):
+            stage="create_intent_"+code
             offer=admin.create_payment_intent(probe_id,code)
             token=offer["intent"]
             intents.append(token)
+            stage="intent_api_"+code
             response=client.get("http://127.0.0.1:8109/api/billing/payment-intent",params={"intent":token})
+            print("YALDA_INTENT_CHECK",code,response.status_code,flush=True)
             assert response.status_code==200 and response.json()["amount_toman"]==amount
+        stage="gateway_redirect"
         response=client.get("https://pay.hamooncloud.ir/payments/beonmeet/start",params={"intent":intents[0]})
         location=urlparse(response.headers.get("location",""))
+        print("YALDA_GATEWAY_STATUS",response.status_code,"zibal_redirect",bool(location.hostname and (location.hostname=="zibal.ir" or location.hostname.endswith(".zibal.ir"))),flush=True)
         assert response.status_code in (301,302,303,307,308) and location.scheme=="https" and (location.hostname=="zibal.ir" or (location.hostname or "").endswith(".zibal.ir")), "Payment gateway did not redirect to Zibal"
-except Exception:
-    print("YALDA_BROADCAST_NOT_SENT_CHECKOUT_UNVERIFIED",flush=True)
+except Exception as exc:
+    print("YALDA_BROADCAST_NOT_SENT_CHECKOUT_UNVERIFIED",stage,type(exc).__name__,flush=True)
     raise SystemExit(2)
 finally:
     with admin._db() as db:
