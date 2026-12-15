@@ -8,9 +8,9 @@ from __future__ import annotations
 
 PUBLIC_PLAN_CODES = ("basic", "pro", "business")
 PUBLIC_PLANS = {
-    "basic": {"label": "۲ ساعت ضبط", "months": 1, "price": 298_000, "quota_minutes": 120},
-    "pro": {"label": "۶ ساعت ضبط", "months": 1, "price": 498_000, "quota_minutes": 360},
-    "business": {"label": "۱۵ ساعت ضبط", "months": 1, "price": 998_000, "quota_minutes": 900},
+    "basic": {"label": "۲ ساعت ضبط", "months": 1, "price": 149_000, "original_price": 298_000, "quota_minutes": 120},
+    "pro": {"label": "۶ ساعت ضبط", "months": 1, "price": 249_000, "original_price": 498_000, "quota_minutes": 360},
+    "business": {"label": "۱۵ ساعت ضبط", "months": 1, "price": 499_000, "original_price": 998_000, "quota_minutes": 900},
 }
 LEGACY_PLANS = {
     "monthly": {"label": "یک ماهه (قدیمی)", "months": 1, "price": 198_000, "quota_minutes": None},
