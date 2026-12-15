@@ -1,0 +1,40 @@
+name: Yalda 2026 guarded release
+on:
+  push:
+    branches: [campaign/yalda-2026]
+    paths: ['.github/workflows/deploy-yalda-2026.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/campaign/yalda-2026'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate pricing, expiration, and syntax
+        run: |
+          python3 -m py_compile app/billing_policy.py app/i18n.py app/landing_page.py app/admin_panel.py app/main.py scripts/deploy_yalda_campaign.py scripts/yalda_broadcast.py
+          python3 tests/billing_tier_test.py
+          python3 tests/i18n_test.py
+          python3 tests/billing_usage_behavior_test.py
+      - name: Guarded deployment and one-time broadcast
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 120 9
+            release=${{ github.sha }}
+            git fetch -q origin "$release"
+            git show "$release:scripts/deploy_yalda_campaign.py" | python3 - "$release"
