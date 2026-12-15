@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hsdarestani/videojob
-          ref: e44be8e8df76aeb1d008a2f3eaf3865e1c459d63
+          ref: 8c004b6bce53d61a52e4d4aebe91703ea225fba4
           fetch-depth: 5
           persist-credentials: false
       - name: Require successful verification on the exact revision
@@ -22,8 +22,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..100}; do
-            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=e44be8e8df76aeb1d008a2f3eaf3865e1c459d63' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif length==0 or any(.[]; .status!="completed") then "pending" else "failure" end')
-            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "e44be8e8df76aeb1d008a2f3eaf3865e1c459d63" ]; then exit 0; fi
+            state=$(gh api 'repos/hsdarestani/videojob/actions/runs?event=push&head_sha=8c004b6bce53d61a52e4d4aebe91703ea225fba4' --jq '.workflow_runs | map(select(.name=="VideoJob verification")) | if any(.[]; .conclusion=="success") then "success" elif length==0 or any(.[]; .status!="completed") then "pending" else "failure" end')
+            if [ "$state" = success ] && [ "$(gh api repos/hsdarestani/videojob/git/ref/heads/main --jq .object.sha)" = "8c004b6bce53d61a52e4d4aebe91703ea225fba4" ]; then exit 0; fi
             case "$state" in failure|cancelled|timed_out) exit 1 ;; esac
             sleep 10
           done
@@ -31,7 +31,7 @@ jobs:
       - name: Build the verified backend and web images off the shared host
         run: |
           set -eu
-          revision=e44be8e8df76aeb1d008a2f3eaf3865e1c459d63
+          revision=8c004b6bce53d61a52e4d4aebe91703ea225fba4
           test "$(git rev-parse HEAD)" = "$revision"
           docker build --quiet -t "videojob-api:$revision" backend
           docker build --quiet --build-arg NEXT_PUBLIC_SANDBOX=0 -t "videojob-web:$revision" web
@@ -61,7 +61,7 @@ jobs:
           test -s known
           connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
           connect 'test -d /opt/videojob-staging && test -d /etc/nginx/sites-enabled'
-          revision=e44be8e8df76aeb1d008a2f3eaf3865e1c459d63
+          revision=8c004b6bce53d61a52e4d4aebe91703ea225fba4
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
@@ -120,7 +120,7 @@ jobs:
           connect 'bash -se' <<'VJ_REMOTE'
           set -eu
           cd /opt/videojob-staging
-          export RELEASE=e44be8e8df76aeb1d008a2f3eaf3865e1c459d63
+          export RELEASE=8c004b6bce53d61a52e4d4aebe91703ea225fba4
           test "$(cat current)" = "$RELEASE"
           test "$(cat releases/$RELEASE/mode)" = public
           echo VJ CURRENT_OK "$RELEASE"
