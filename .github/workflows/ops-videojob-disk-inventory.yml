@@ -1,0 +1,45 @@
+name: VideoJob read-only disk inventory
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-disk-inventory.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  populate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Inspect VideoJob release image usage without modifying the server
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'bash -se' <<'VJ_REMOTE'
+          set -euo pipefail
+          cd /opt/videojob-staging
+          echo VJ_CURRENT "$(cat current)"
+          echo VJ_PREVIOUS "$(cat previous)"
+          df -Pk .
+          docker image ls --format '{{.Repository}} {{.Tag}} {{.ID}} {{.Size}}' | awk '$1=="videojob-api" || $1=="videojob-web"'
+          docker ps -a --filter name=videojob-staging --format '{{.Names}} {{.Image}} {{.Status}}'
+          du -sh releases
+          VJ_REMOTE
