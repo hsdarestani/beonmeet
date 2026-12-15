@@ -1,0 +1,38 @@
+name: VideoJob Flow demo video import
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-flow-demo-import.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  populate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Import five synthetic videos using existing media processing
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          cd control
+          tar -cf - scripts/videojob-flow-demo-import.py 358200070_1797343238370563.mp4 967458938_1797343321709355.mp4 220248770_1797343403232458.mp4 499573807_1797343498112516.mp4 1049488092_1797343504762570.mp4 | connect 'set -eu; cd /opt/videojob-staging; exec 8>.release-lock; flock -w 120 8; export RELEASE=$(cat current); test "$(cat releases/$RELEASE/mode)" = public; docker compose -p videojob-staging --env-file .env -f releases/$RELEASE/compose.yml -f releases/$RELEASE/public.yml exec -T worker sh -ec '"'"'umask 077; tmp=$(mktemp -d); trap "rm -rf -- \"$tmp\"" EXIT; tar -xf - -C "$tmp"; VJ_MEDIA_DIR="$tmp" python manage.py shell --verbosity 0 < "$tmp/scripts/videojob-flow-demo-import.py"'"'"'; test "$(cat current)" = "$RELEASE"'
+          curl -fsS --max-time 15 https://videojob.smarbiz.sbs/api/health/
