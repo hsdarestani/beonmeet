@@ -5,7 +5,7 @@ from string import Template
 import os
 import re
 
-from billing_policy import PUBLIC_PLANS, PUBLIC_PLAN_CODES
+from billing_policy import PUBLIC_PLANS, PUBLIC_PLAN_CODES, plan_price, yalda_active
 
 ASSETS = Path(__file__).with_name("landing_assets")
 ICONS = (
@@ -17,7 +17,7 @@ EN = dict(title="BeOnMeet | Record Google Meet in Telegram", context="Google Mee
           headline="Meet now.", accent="Replay later.", intro="Send your Google Meet link to BeOnMeet. Get the recording in your Telegram chat when the meeting ends.",
           how="How it works", pricing="Recording hours", faq="Questions", start="Open Telegram",
           skip="Skip to content", nav="Main navigation", howtitle="From meeting link to recording.",
-          pricetitle="Yalda celebration — 50% off all recording hours!", creditintro="Top up once and use your hours across meetings. Your unused hours never expire.",
+          pricetitle="Choose your recording hours.", creditintro="Top up once and use your hours across meetings. Your unused hours never expire.",
           billing="Only verified time from delivered recordings is deducted, up to your available balance.",
           faqtitle="Before you record", example="Delivery preview", sample="Meeting recording", preview="Illustration of a recording delivered to Telegram",
           terms="Terms of service", privacy="Privacy policy", hours="hours", unit="toman",
@@ -32,7 +32,7 @@ FA = dict(title="BeOnMeet | ضبط گوگل میت در تلگرام", context="
           headline="الان جلسه داری؟", accent="بعداً مرورش کن.", intro="لینک گوگل میت را برای ربات BeOnMeet بفرست. بعد از جلسه، ویدیوی ضبط‌شده را در همان گفت‌وگوی تلگرام تحویل بگیر.",
           how="روش استفاده", pricing="ساعت‌های ضبط", faq="پرسش‌ها", start="شروع در تلگرام",
           skip="رفتن به محتوای اصلی", nav="فهرست اصلی", howtitle="از لینک جلسه تا فایل ضبط‌شده",
-          pricetitle="🍉 جشنواره یلدا؛ ۵۰٪ تخفیف تمام بسته‌های ضبط!", creditintro="اعتبار را یک‌بار بخر و بین جلسه‌ها تقسیم کن. ساعت‌های باقی‌مانده تاریخ انقضا ندارند.",
+          pricetitle="چند ساعت ضبط نیاز داری؟", creditintro="اعتبار را یک‌بار بخر و بین جلسه‌ها تقسیم کن. ساعت‌های باقی‌مانده تاریخ انقضا ندارند.",
           billing="فقط مدت تأییدشدهٔ ضبط‌های تحویل‌شده از اعتبارت کم می‌شود، تا سقف موجودی.",
           faqtitle="پیش از شروع ضبط", example="نمونهٔ تحویل در تلگرام", sample="فایل ضبط جلسه", preview="نمایش نمونهٔ فایل ضبط جلسه",
           terms="شرایط استفاده", privacy="حریم خصوصی", hours="ساعت", unit="تومان",
@@ -46,7 +46,10 @@ FA = dict(title="BeOnMeet | ضبط گوگل میت در تلگرام", context="
 
 def render_landing(lang):
     fa = lang == "fa"
-    copy = FA if fa else EN
+    copy = dict(FA if fa else EN)
+    active = yalda_active()
+    if active:
+        copy['pricetitle'] = '🍉 جشنواره یلدا؛ ۵۰٪ تخفیف تا پایان ۵ دی' if fa else 'Yalda: 50% off through 26 December (Iran time)'
     bot = os.environ.get("TELEGRAM_BOT_URL", "").strip()
     start = copy["start"]
     if not re.fullmatch(r"https://t\.me/[A-Za-z0-9_]+(?:\?start=[A-Za-z0-9_]+)?", bot):
@@ -57,9 +60,9 @@ def render_landing(lang):
     cards = []
     for code in PUBLIC_PLAN_CODES:
         plan = PUBLIC_PLANS[code]
-        cards.append(f'<article class="plan"><h3>{number(plan["quota_minutes"] // 60)} {copy["hours"]}</h3>'
-                     f'<p><del>{number(plan["original_price"])} {copy["unit"]}</del></p>'
-                     f'<strong>{number(plan["price"])} <small>{copy["unit"]}</small></strong></article>')
+        cards.append(f'<article class="plan"><h3>{number(plan["quota_minutes"] // 60)} {copy["hours"]}</h3>' +
+                     (f'<p><del>{number(plan["price"])} {copy["unit"]}</del></p>' if active else '') +
+                     f'<strong>{number(plan_price(code))} <small>{copy["unit"]}</small></strong></article>')
     steps = []
     for (heading, body), icon in zip(copy["steps"], ICONS):
         steps.append(f'<article class="step"><div class="step-icon"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">{icon}</svg></div><h3>{heading}</h3><p>{body}</p></article>')
