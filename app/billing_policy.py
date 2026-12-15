@@ -6,11 +6,22 @@ Legacy subscriptions remain recognized solely for grandfathered customers.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone, timedelta
+
+YALDA_END = datetime(2026, 12, 27, tzinfo=timezone(timedelta(hours=3, minutes=30)))
+
+def yalda_active(now=None):
+    return (now if now is not None else datetime.now(timezone.utc)) < YALDA_END
+
+def plan_price(code, now=None):
+    plan = PLANS[code]
+    return plan['price'] // 2 if code in PUBLIC_PLAN_CODES and yalda_active(now) else plan['price']
+
 PUBLIC_PLAN_CODES = ("basic", "pro", "business")
 PUBLIC_PLANS = {
-    "basic": {"label": "۲ ساعت ضبط", "months": 1, "price": 149_000, "original_price": 298_000, "quota_minutes": 120},
-    "pro": {"label": "۶ ساعت ضبط", "months": 1, "price": 249_000, "original_price": 498_000, "quota_minutes": 360},
-    "business": {"label": "۱۵ ساعت ضبط", "months": 1, "price": 499_000, "original_price": 998_000, "quota_minutes": 900},
+    "basic": {"label": "۲ ساعت ضبط", "months": 1, "price": 298_000, "quota_minutes": 120},
+    "pro": {"label": "۶ ساعت ضبط", "months": 1, "price": 498_000, "quota_minutes": 360},
+    "business": {"label": "۱۵ ساعت ضبط", "months": 1, "price": 998_000, "quota_minutes": 900},
 }
 LEGACY_PLANS = {
     "monthly": {"label": "یک ماهه (قدیمی)", "months": 1, "price": 198_000, "quota_minutes": None},
