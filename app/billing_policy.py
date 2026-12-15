@@ -6,6 +6,17 @@ Legacy subscriptions remain recognized solely for grandfathered customers.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone, timedelta
+
+YALDA_END = datetime(2026, 12, 27, tzinfo=timezone(timedelta(hours=3, minutes=30)))
+
+def yalda_active(now=None):
+    return (now if now is not None else datetime.now(timezone.utc)) < YALDA_END
+
+def plan_price(code, now=None):
+    plan = PLANS[code]
+    return plan['price'] // 2 if code in PUBLIC_PLAN_CODES and yalda_active(now) else plan['price']
+
 PUBLIC_PLAN_CODES = ("basic", "pro", "business")
 PUBLIC_PLANS = {
     "basic": {"label": "۲ ساعت ضبط", "months": 1, "price": 298_000, "quota_minutes": 120},

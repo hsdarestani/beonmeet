@@ -1,0 +1,62 @@
+name: Yalda 2026 live price verification and customer notification
+on:
+  push:
+    branches: [campaign/yalda-2026]
+    paths: ['.github/workflows/deploy-yalda-2026.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/campaign/yalda-2026'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate pricing, expiration, and syntax
+        run: |
+          python3 -m py_compile app/billing_policy.py app/i18n.py app/landing_page.py app/admin_panel.py app/main.py scripts/deploy_yalda_campaign.py scripts/yalda_broadcast.py
+          python3 tests/billing_tier_test.py
+          python3 tests/i18n_test.py
+          python3 tests/billing_usage_behavior_test.py
+      - name: Guarded deployment and one-time broadcast
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 120 9
+            release=${{ github.sha }}
+            git fetch -q origin "$release"
+            git show "$release:scripts/yalda_broadcast.py" > /opt/beonmeet/.yalda-broadcast-retry.py
+            chmod 600 /opt/beonmeet/.yalda-broadcast-retry.py
+            python3 - <<'PY'
+            import os,subprocess
+            from pathlib import Path
+            from urllib.request import urlopen
+            for path, markers in (("/",("۱۴۹٬۰۰۰","۲۴۹٬۰۰۰","۴۹۹٬۰۰۰","۵ دی")),("/en",("149,000","249,000","499,000","26 December"))):
+                with urlopen("http://127.0.0.1:8109"+path,timeout=8) as r:
+                    page=r.read().decode()
+                assert all(m in page for m in markers)
+            pid=subprocess.check_output(["systemctl","show","beonmeet-controller","--property=MainPID","--value"],text=True).strip()
+            assert int(pid)>0
+            env=dict(os.environ)
+            for item in Path("/proc/"+pid+"/environ").read_bytes().split(b"\0"):
+                if b"=" in item:
+                    k,v=item.split(b"=",1)
+                    env[os.fsdecode(k)]=os.fsdecode(v)
+            env["PYTHONPATH"]="/opt/beonmeet/app"
+            try:
+                subprocess.run(["/opt/beonmeet/.venv/bin/python","/opt/beonmeet/.yalda-broadcast-retry.py"],env=env,check=True)
+            finally:
+                Path("/opt/beonmeet/.yalda-broadcast-retry.py").unlink(missing_ok=True)
+            PY

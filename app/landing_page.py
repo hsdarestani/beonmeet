@@ -5,7 +5,7 @@ from string import Template
 import os
 import re
 
-from billing_policy import PUBLIC_PLANS, PUBLIC_PLAN_CODES
+from billing_policy import PUBLIC_PLANS, PUBLIC_PLAN_CODES, plan_price, yalda_active
 
 ASSETS = Path(__file__).with_name("landing_assets")
 ICONS = (
@@ -46,7 +46,10 @@ FA = dict(title="BeOnMeet | ضبط گوگل میت در تلگرام", context="
 
 def render_landing(lang):
     fa = lang == "fa"
-    copy = FA if fa else EN
+    copy = dict(FA if fa else EN)
+    active = yalda_active()
+    if active:
+        copy['pricetitle'] = '🍉 جشنواره یلدا؛ ۵۰٪ تخفیف تا پایان ۵ دی' if fa else 'Yalda: 50% off through 26 December (Iran time)'
     bot = os.environ.get("TELEGRAM_BOT_URL", "").strip()
     start = copy["start"]
     if not re.fullmatch(r"https://t\.me/[A-Za-z0-9_]+(?:\?start=[A-Za-z0-9_]+)?", bot):
@@ -57,8 +60,9 @@ def render_landing(lang):
     cards = []
     for code in PUBLIC_PLAN_CODES:
         plan = PUBLIC_PLANS[code]
-        cards.append(f'<article class="plan"><h3>{number(plan["quota_minutes"] // 60)} {copy["hours"]}</h3>'
-                     f'<strong>{number(plan["price"])} <small>{copy["unit"]}</small></strong></article>')
+        cards.append(f'<article class="plan"><h3>{number(plan["quota_minutes"] // 60)} {copy["hours"]}</h3>' +
+                     (f'<p><del>{number(plan["price"])} {copy["unit"]}</del></p>' if active else '') +
+                     f'<strong>{number(plan_price(code))} <small>{copy["unit"]}</small></strong></article>')
     steps = []
     for (heading, body), icon in zip(copy["steps"], ICONS):
         steps.append(f'<article class="step"><div class="step-icon"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">{icon}</svg></div><h3>{heading}</h3><p>{body}</p></article>')

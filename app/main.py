@@ -383,7 +383,7 @@ async def send_subscription_offer(chat_id: int | str, message_key: str = "premiu
         except ValueError:
             continue
         rows.append([{
-            "text": i18n_tr(lang, text_key),
+            "text": i18n_tr(lang, text_key, price=intent["amount_toman"]),
             "url": f"https://pay.hamooncloud.ir/payments/beonmeet/start?intent={intent['intent']}",
         }])
     if not rows:

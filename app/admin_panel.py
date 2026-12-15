@@ -22,7 +22,7 @@ from site_pages import STYLESHEET, BRAND
 import landing_metrics
 from db_compat import connect_db, is_postgres
 from state_store import DurableStateStore
-from billing_policy import PLANS, PUBLIC_PLANS, PUBLIC_PLAN_CODES, plan_quota_seconds, remaining_seconds
+from billing_policy import PLANS, PUBLIC_PLANS, PUBLIC_PLAN_CODES, plan_quota_seconds, remaining_seconds, plan_price
 from credit_wallet import create_wallet_schema, add_entry, balance as wallet_balance, has_wallet_history
 
 router = APIRouter()
@@ -996,18 +996,19 @@ def create_payment_intent(telegram_id: str, plan_code: str) -> dict:
     now = utcnow()
     intent = secrets.token_urlsafe(24)
     expires = now + timedelta(minutes=30)
+    amount = plan_price(plan_code, now)
     with _db() as db:
         db.execute(
             """INSERT INTO payment_intents
                (intent, telegram_id, plan_code, amount_toman, status, created_at, expires_at)
                VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
-            (intent, str(telegram_id), plan_code, int(plan["price"]), now.isoformat(), expires.isoformat()),
+            (intent, str(telegram_id), plan_code, amount, now.isoformat(), expires.isoformat()),
         )
     return {
         "intent": intent,
         "telegram_id": str(telegram_id),
         "plan": plan_code,
-        "amount_toman": int(plan["price"]),
+        "amount_toman": amount,
         "label": f"شارژ {int(plan['quota_minutes']) // 60} ساعت ضبط BeOnMeet",
         "expires_at": expires,
     }
@@ -1470,9 +1471,9 @@ async def dashboard(request: Request):
       <div class="card"><div class="section-head"><h2>درخواست های ۷ روز اخیر</h2><span class="pill">۷ روز اخیر</span></div><div class="chart">{bars}</div></div>
       <div class="card"><div class="section-head"><h2>قیمت شارژ ساعت ضبط</h2><a class="pill" href="/admin/plans" style="text-decoration:none">تنظیمات قیمت</a></div>
         <div style="display:grid;gap:10px;margin-top:12px">
-          <div><span class="muted">خرید ۲ ساعت</span><b style="float:left">{_money(PLANS["basic"]["price"])} تومان</b></div>
-          <div><span class="muted">خرید ۶ ساعت</span><b style="float:left">{_money(PLANS["pro"]["price"])} تومان</b></div>
-          <div><span class="muted">خرید ۱۵ ساعت</span><b style="float:left">{_money(PLANS["business"]["price"])} تومان</b></div>
+          <div><span class="muted">خرید ۲ ساعت</span><b style="float:left">{_money(plan_price("basic"))} تومان</b></div>
+          <div><span class="muted">خرید ۶ ساعت</span><b style="float:left">{_money(plan_price("pro"))} تومان</b></div>
+          <div><span class="muted">خرید ۱۵ ساعت</span><b style="float:left">{_money(plan_price("business"))} تومان</b></div>
         </div>
       </div>
     </div>
@@ -1732,9 +1733,9 @@ async def plans_page(request: Request):
     )
     body=f"""<div class="top"><div><h1>خرید ساعت ضبط</h1><div class="sub">شارژ اعتباری یک‌باره، بدون انقضا و بدون اشتراک</div></div><span class="badge premium">Premium</span></div>
     <div class="plan-grid">
-      <div class="card plan"><span class="badge premium">۲ ساعت</span><div class="price">{_money(PLANS["basic"]["price"])}</div><div class="muted">تومان · شارژ ۲ ساعت بدون انقضا</div></div>
-      <div class="card plan"><span class="badge premium">۶ ساعت</span><div class="price">{_money(PLANS["pro"]["price"])}</div><div class="muted">تومان · شارژ ۶ ساعت بدون انقضا</div></div>
-      <div class="card plan"><span class="badge premium">۱۵ ساعت</span><div class="price">{_money(PLANS["business"]["price"])}</div><div class="muted">تومان · شارژ ۱۵ ساعت بدون انقضا</div></div>
+      <div class="card plan"><span class="badge premium">۲ ساعت</span><div class="price">{_money(plan_price("basic"))}</div><div class="muted">تومان · شارژ ۲ ساعت بدون انقضا</div></div>
+      <div class="card plan"><span class="badge premium">۶ ساعت</span><div class="price">{_money(plan_price("pro"))}</div><div class="muted">تومان · شارژ ۶ ساعت بدون انقضا</div></div>
+      <div class="card plan"><span class="badge premium">۱۵ ساعت</span><div class="price">{_money(plan_price("business"))}</div><div class="muted">تومان · شارژ ۱۵ ساعت بدون انقضا</div></div>
     </div>
     <div class="two section"><div class="card"><div class="section-head"><h2>قابلیت های ویژه</h2><span class="pill">قابل توسعه</span></div>{feature_html}</div>
     <div class="card"><div class="section-head"><h2>پلن رایگان</h2></div>
