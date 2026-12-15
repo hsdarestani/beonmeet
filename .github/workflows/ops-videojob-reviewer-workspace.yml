@@ -1,0 +1,55 @@
+name: VideoJob reviewer workspace diagnosis
+on:
+  push:
+    branches: [ops/videojob-readonly-20261213]
+    paths: [.github/workflows/ops-videojob-reviewer-workspace.yml]
+permissions: {contents: read}
+concurrency: videojob-staging
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: videojob-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Diagnose isolated synthetic reviewer workspace only
+        env:
+          SSHPASS: ${{ secrets.PASS }}
+        run: |
+          set -euo pipefail
+          command -v sshpass >/dev/null || { sudo apt-get -qq update; sudo apt-get -qq install sshpass; }
+          config=control/.github/workflows/deploy.yml
+          host=$(awk '/^          host: /{print $2;exit}' "$config")
+          port=$(awk '/^          port: /{print $2;exit}' "$config")
+          [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]]
+          ssh-keyscan -T 10 -p "$port" -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > public_keys
+          while read -r line; do
+            pin=$(ssh-keygen -lf - <<<"$line" | awk '{print $2}')
+            case "$pin" in SHA256:iXAcK9yt/pL3uvxkQpFz11MadTzjLwPfcu2byjt2yOQ|SHA256:vlwJf+xlwTXyfow8YD9rKBVz6g1q2jLFrQRuyX3XRaE) echo "$line" >> known;; esac
+          done < public_keys
+          test -s known
+          connect(){ sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known" -o ConnectTimeout=12 -o ServerAliveInterval=20 -p "$port" "root@$host" "$@"; }
+          connect 'bash -se' <<'VERIFY'
+          set -eu
+          cd /opt/videojob-staging
+          export RELEASE=84f2e875f61702b8fda557e7a5ead8b2bfac16b4
+          test "$(cat current)" = "$RELEASE"
+          project(){ docker compose -p videojob-staging --env-file .env -f "releases/$RELEASE/compose.yml" -f "releases/$RELEASE/public.yml" "$@"; }
+          project exec -T api python manage.py shell --verbosity 0 <<'PY'
+          from jobs.models import User, Job, Company, Membership, Application, Signal
+          from jobs.store_review import REVIEW_TENANT, REVIEW_ACCOUNTS, reviewer
+          from jobs.discovery import available, feed
+          from django.utils.timezone import now
+          candidate = User.objects.get(username=REVIEW_ACCOUNTS["candidate"])
+          employer = User.objects.get(username=REVIEW_ACCOUNTS["employer"])
+          assert reviewer(candidate) and reviewer(employer) and candidate.is_active and employer.is_active
+          p = candidate.profile
+          companies = Company.objects.filter(sandbox=REVIEW_TENANT)
+          jobs = Job.objects.filter(company__sandbox=REVIEW_TENANT)
+          print("VJ REVIEW_WORKSPACE", {"companies": companies.count(), "approved_companies": companies.filter(approved=True).count(), "jobs": jobs.count(), "suspended": jobs.filter(suspended=True).count(), "available": available(p).count(), "applications": Application.objects.filter(candidate=candidate).count(), "blocked": p.blocked.count(), "skipped": Signal.objects.filter(profile=p, kind__in=("skip", "disinterest")).count(), "feed": len(feed(p, {}))}, flush=True)
+          print("VJ REVIEW_EMPLOYER_MEMBERSHIPS", Membership.objects.filter(user=employer, company__sandbox=REVIEW_TENANT, owner=True).count(), flush=True)
+          PY
+          VERIFY
