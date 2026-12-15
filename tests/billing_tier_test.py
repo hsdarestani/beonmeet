@@ -10,8 +10,10 @@ policy=importlib.util.module_from_spec(spec)
 assert spec and spec.loader
 spec.loader.exec_module(policy)
 assert policy.PUBLIC_PLAN_CODES==("basic","pro","business")
-assert [policy.PUBLIC_PLANS[k]["price"] for k in policy.PUBLIC_PLAN_CODES]==[149_000,249_000,499_000]
-assert all(policy.PUBLIC_PLANS[k]["price"] * 2 == policy.PUBLIC_PLANS[k]["original_price"] for k in policy.PUBLIC_PLAN_CODES)
+assert [policy.PUBLIC_PLANS[k]["price"] for k in policy.PUBLIC_PLAN_CODES]==[298_000,498_000,998_000]
+from datetime import timedelta
+assert [policy.plan_price(k, policy.YALDA_END-timedelta(seconds=1)) for k in policy.PUBLIC_PLAN_CODES]==[149_000,249_000,499_000]
+assert [policy.plan_price(k, policy.YALDA_END) for k in policy.PUBLIC_PLAN_CODES]==[298_000,498_000,998_000]
 assert [policy.plan_quota_seconds(k) for k in policy.PUBLIC_PLAN_CODES]==[7200,21600,54000]
 assert policy.plan_quota_seconds("monthly") is None, "grandfathered unlimited periods kept"
 assert "بدون انقضا" in policy.plan_description("basic")
