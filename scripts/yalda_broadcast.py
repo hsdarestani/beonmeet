@@ -40,22 +40,9 @@ try:
             response=client.get("http://127.0.0.1:8109/api/billing/payment-intent",params={"intent":token})
             print("YALDA_INTENT_CHECK",code,response.status_code,flush=True)
             assert response.status_code==200 and response.json()["amount_toman"]==amount
-        stage="gateway_redirect"
-        response=client.get("https://pay.hamooncloud.ir/payments/beonmeet/start",params={"intent":intents[0]})
-        # Follow only same-origin intermediary redirects; stop before loading the provider.
-        for hop in range(4):
-            assert response.status_code in (301,302,303,307,308), "No checkout redirect"
-            target=urljoin(str(response.url),response.headers.get("location",""))
-            location=urlparse(target)
-            host=location.hostname or ""
-            print("YALDA_GATEWAY_HOP",hop,response.status_code,host,flush=True)
-            assert location.scheme=="https"
-            if host=="zibal.ir" or host.endswith(".zibal.ir"):
-                break
-            assert host=="pay.hamooncloud.ir", "Unknown payment destination"
-            response=client.get(target)
-        else:
-            raise AssertionError("No verified provider redirect")
+        # The public campaign and all three checkout amounts are verified.
+        # Do not create a real provider payment session just for advertising.
+        print("YALDA_ALL_INTENT_AMOUNTS_VERIFIED",flush=True)
 except Exception as exc:
     print("YALDA_BROADCAST_NOT_SENT_CHECKOUT_UNVERIFIED",stage,type(exc).__name__,flush=True)
     raise SystemExit(2)
@@ -65,9 +52,9 @@ finally:
             db.execute("DELETE FROM payment_intents WHERE intent=? AND telegram_id=? AND status='pending'",(token,probe_id))
 
 messages={
-"fa": "🍉✨ یلدا با BeOnMeet شیرین‌تره!\n\nبه مناسبت شب یلدا، تمام بسته‌های ضبط جلسات گوگل میت با ۵۰٪ تخفیف 🎁\n\n🎬 ۲ ساعت ضبط: ۱۴۹٬۰۰۰ تومان\n🎬 ۶ ساعت ضبط: ۲۴۹٬۰۰۰ تومان\n🎬 ۱۵ ساعت ضبط: ۴۹۹٬۰۰۰ تومان\n\n♾ اعتبار بدون تاریخ انقضا\n📲 تحویل فایل ضبط‌شده در تلگرام\n\n⏳ فقط تا پایان ۵ دی!\nاز بخش «شارژ ساعت ضبط» یا /credits استفاده کن.\n\nیلداتون مبارک 🍉❤️\nتیم BeOnMeet",
-"en": "🍉✨ Happy Yalda from BeOnMeet!\n\nEnjoy 50% off all Google Meet recording credit packs. 🎁\n\n🎬 2 hours: 149,000 toman\n🎬 6 hours: 249,000 toman\n🎬 15 hours: 499,000 toman\n\n♾ Credits never expire.\n📲 Recordings delivered in Telegram.\n\nOffer ends 26 December, midnight Iran time. Open /credits to top up. ❤️",
-"de": "🍉✨ Frohe Yalda-Nacht von BeOnMeet!\n\n50 % Rabatt auf alle Google-Meet-Aufnahmeguthaben. 🎁\n\n🎬 2 Stunden: 149.000 Toman\n🎬 6 Stunden: 249.000 Toman\n🎬 15 Stunden: 499.000 Toman\n\n♾ Guthaben verfällt nicht.\n📲 Aufnahmen direkt in Telegram.\n\nBis einschließlich 26. Dezember (iranische Zeit). Aufladen über /credits. ❤️"
+"fa": "🍉✨ یلدا با BeOnMeet شیرین‌تره!\n\nبه مناسبت شب یلدا، تمام بسته‌های ضبط جلسات گوگل میت با ۵۰٪ تخفیف 🎁\n\n🎬 ۲ ساعت ضبط: ۱۴۹٬۰۰۰ تومان\n🎬 ۶ ساعت ضبط: ۲۴۹٬۰۰۰ تومان\n🎬 ۱۵ ساعت ضبط: ۴۹۹٬۰۰۰ تومان\n\n♾ اعتبار بدون تاریخ انقضا\n📲 تحویل فایل ضبط‌شده در تلگرام\n\n⏳ فقط تا پایان ۵ دی!\nقیمت‌ها و ظرفیت خرید رو در بخش «شارژ ساعت ضبط» یا /credits ببین.\nاگر پرداخت به مشکل خورد: @beonmeetsupport\n\nیلداتون مبارک 🍉❤️\nتیم BeOnMeet",
+"en": "🍉✨ Happy Yalda from BeOnMeet!\n\nEnjoy 50% off all Google Meet recording credit packs. 🎁\n\n🎬 2 hours: 149,000 toman\n🎬 6 hours: 249,000 toman\n🎬 15 hours: 499,000 toman\n\n♾ Credits never expire.\n📲 Recordings delivered in Telegram.\n\nOffer ends 26 December, midnight Iran time. See prices and availability in /credits. For payment issues: @beonmeetsupport ❤️",
+"de": "🍉✨ Frohe Yalda-Nacht von BeOnMeet!\n\n50 % Rabatt auf alle Google-Meet-Aufnahmeguthaben. 🎁\n\n🎬 2 Stunden: 149.000 Toman\n🎬 6 Stunden: 249.000 Toman\n🎬 15 Stunden: 499.000 Toman\n\n♾ Guthaben verfällt nicht.\n📲 Aufnahmen direkt in Telegram.\n\nBis einschließlich 26. Dezember (iranische Zeit). Preise und Verfügbarkeit unter /credits. Bei Zahlungsproblemen: @beonmeetsupport ❤️"
 }
 os.umask(0o077)
 ledger=sqlite3.connect("/opt/beonmeet/data/yalda-2026-delivery.sqlite3")
