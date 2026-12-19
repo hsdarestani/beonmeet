@@ -1,0 +1,52 @@
+name: Test live sleep app
+on:
+  push:
+    branches: [apps/sleep-smarbiz]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          pip install -q playwright
+          python -u - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as pw:
+           b=pw.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox'])
+           p=b.new_page(viewport={'width':390,'height':844})
+           p.on('pageerror',lambda e: print('ERROR',e))
+           p.set_default_timeout(12000)
+           p.goto('https://sleep.smarbiz.sbs/',wait_until='domcontentloaded',timeout=30000)
+           print(p.title(),p.locator('body').inner_text()[:100])
+           p.wait_for_selector('.hero')
+           p.screenshot(path='/tmp/mobile.jpg')
+           p.click('.hero button')
+           p.wait_for_function('all().every(a=>a.currentTime>0.1)&&all().length===2')
+           print('mix OK')
+           p.click('#toggle')
+           p.click('#plan')
+           p.click('main .primary')
+           p.evaluate('go(2);read(0)')
+           p.click('main .primary')
+           p.wait_for_function('voice.currentTime>0.1')
+           print('story OK')
+           p.evaluate('stopAll();go(4)')
+           p.click('form button')
+           p.reload(wait_until='domcontentloaded')
+           p.wait_for_selector('.hero')
+           print(p.evaluate('data'))
+           for w in [390,1280]:
+            p.set_viewport_size({'width':w,'height':850})
+            for i in range(9):
+             assert p.evaluate('n=>{go(n);return document.body.scrollWidth}',i)<=w
+             if i==0 and w>400:p.screenshot(path='/tmp/desktop.jpg')
+           p.evaluate("go(7);breathe();go(8);setRoutine();go(6)")
+           p.fill('#note','تست')
+           p.click('main .primary')
+           assert p.evaluate('data.note')=='تست'
+           p.evaluate("mix({1:45});until=Date.now()+500")
+           p.wait_for_function('!playing && !all().length')
+           p.evaluate("async()=>{for(const prefix of ['s','v'])for(let i=0;i<(prefix==='s'?20:15);i++){let r=await fetch(prefix+i+'.mp3');if(!r.ok|| (await r.blob()).size<1000)throw Error(prefix+i)}}")
+           print('timer, notes, 35 tracks, responsive widths passed')
+          PY
