@@ -1,0 +1,27 @@
+name: PGS isolated demo
+on:
+  push:
+    branches: [pgs-digital]
+    paths: ['.github/workflows/pgs.yml']
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          script: |
+            set -eu
+            echo PGS_CHECK
+            df -h / /opt
+            free -m
+            docker ps --format '{{.Names}} {{.Status}} {{.Ports}}' | head -40
+            which nginx caddy certbot docker || :
+            ls /etc/nginx/sites-enabled /etc/caddy /opt | head -70
+            ss -ltn | grep -E ':(80|443|18735) ' || :
+            echo PGS_END
