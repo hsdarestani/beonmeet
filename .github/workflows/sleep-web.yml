@@ -10,13 +10,22 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare local artwork and Persian font
+        run: |
+          for f in sleep/art/*.b64; do base64 -d "$f" > "sleep/public/$(basename "$f" .b64)"; done
+          cd sleep/public
+          sha256sum -c <<'END'
+          f2a9da2780fd7b3af1d4f710ff0c585b2f1c2379f357a9e1e7527c20ef2f5f7c  moon.webp
+          0e2dff169a62ea6f9f1c4509261df35c2d5a1f62cf10ff7f3f260b2c9a2f0132  tales.webp
+          836fae7d42d83faa249bc00e0099592be98a1fa260d22d82f269b6091e585627  bold.woff2
+          END
       - uses: appleboy/scp-action@v1
         with:
           host: 143.20.60.195
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: "sleep/public/index.html"
+          source: "sleep/public/moon.webp,sleep/public/tales.webp,sleep/public/bold.woff2,sleep/public/index.html"
           target: /var/www/sleep.smarbiz.sbs/
           strip_components: 2
       - run: |
