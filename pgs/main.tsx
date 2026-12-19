@@ -1,4 +1,5 @@
 import React, { useState as use, useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
@@ -63,7 +64,7 @@ import {
   rooms,
   services,
 } from "./seed";
-import { Plan, colors } from "./Plan";
+import { Drawing, Plan, colors } from "./Plan";
 import "./style.css";
 const root = createRoot(document.querySelector("#root")),
   nav = [
@@ -2509,15 +2510,59 @@ async function bundle(s) {
         await (await fetch(site.plan)).arrayBuffer(),
       );
     else {
-      let { renderToStaticMarkup } = await import("react-dom/server.browser"),
-        { Drawing } = await import("./Plan");
+      const node = document.createElement("div"),
+        temp = createRoot(node);
+      flushSync(() => temp.render(<Drawing />));
+      let svg = node.firstElementChild;
+      for (const p of points(s)) {
+        const ns = "http://www.w3.org/2000/svg",
+          pin = document.createElementNS(ns, "circle"),
+          text = document.createElementNS(ns, "text");
+        const x = String(p.x * 9),
+          y = String(p.y * 5.6);
+        for (const [k, v] of Object.entries({
+          cx: x,
+          cy: y,
+          r: "16",
+          fill: colors[p.state],
+          stroke: "white",
+        }))
+          pin.setAttribute(k, v);
+        for (const [k, v] of Object.entries({
+          x,
+          y,
+          fill: "white",
+          stroke: "none",
+          "text-anchor": "middle",
+          "dominant-baseline": "central",
+          "font-size": "13",
+        }))
+          text.setAttribute(k, v);
+        text.textContent = String(p.id + 1);
+        svg.append(pin, text);
+      }
       files["Grundriss.svg"] = strToU8(
-        renderToStaticMarkup(<Drawing />).replace(
-          "<svg",
-          '<svg xmlns="http://www.w3.org/2000/svg"',
-        ),
+        new XMLSerializer().serializeToString(svg),
       );
+      temp.unmount();
     }
+    files["Kontrollpunkte.csv"] = strToU8(
+      "\ufeffNummer;Bereich;Status;Schädling;Nächste Kontrolle\n" +
+        points(s)
+          .map((p) =>
+            [code(p), p.room, states[p.state], p.pest, fmt(p.next)]
+              .map(
+                (t) =>
+                  '"' +
+                  String(t)
+                    .replace(/^[=+@-]/, "'")
+                    .replaceAll('"', '""') +
+                  '"',
+              )
+              .join(";"),
+          )
+          .join("\n"),
+    );
     download(new Blob([zipSync(files)]), "Dokumentation-" + s + ".zip");
   } catch {
     msg("Paket konnte nicht erstellt werden.");
