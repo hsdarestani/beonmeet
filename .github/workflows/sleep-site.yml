@@ -1,0 +1,25 @@
+name: Sleep isolated site
+on:
+  push:
+    branches: [apps/sleep-smarbiz]
+permissions:
+  contents: read
+concurrency: sleep-smarbiz
+jobs:
+  sleep:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check host
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          script: |
+            set -eu
+            nginx -t
+            command -v certbot
+            test -d /etc/nginx/conf.d
+            if nginx -T 2>/dev/null | grep -q 'server_name sleep.smarbiz.sbs'; then echo EXISTING; else echo AVAILABLE; fi
