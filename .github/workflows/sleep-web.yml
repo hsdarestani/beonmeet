@@ -2,35 +2,29 @@ name: Publish sleep web app
 on:
   push:
     branches: [apps/sleep-smarbiz]
-    paths: ['sleep/public/index.html','sleep/public/app.webmanifest','sleep/public/sw.js','sleep/art/**','.github/workflows/sleep-web.yml']
+    paths: ['sleep/release', '.github/workflows/sleep-web.yml']
 permissions:
   contents: read
+concurrency: sleep-production
 jobs:
-  publish:
+  verify-host:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Prepare local artwork and Persian font
-        run: |
-          for f in sleep/art/*.b64; do base64 -d "$f" > "sleep/public/$(basename "$f" .b64)"; done
-          cd sleep/public
-          sha256sum -c <<'END'
-          f2a9da2780fd7b3af1d4f710ff0c585b2f1c2379f357a9e1e7527c20ef2f5f7c  moon.webp
-          0e2dff169a62ea6f9f1c4509261df35c2d5a1f62cf10ff7f3f260b2c9a2f0132  tales.webp
-          836fae7d42d83faa249bc00e0099592be98a1fa260d22d82f269b6091e585627  bold.woff2
-          a0baac3b5de2cc0ab360ccd8cd0ba6002924d74e41c5368e92e349d05ba1bc34  sleep192.png
-          bb6499c75d1c7687bf13d847fcc22a0092ee2aaa3c32e00633ac6be122e8e99d  sleep512.png
-          END
-      - uses: appleboy/scp-action@v1
+      - name: Check existing sleep host without changing it
+        uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: "sleep/public/moon.webp,sleep/public/tales.webp,sleep/public/bold.woff2,sleep/public/sleep192.png,sleep/public/sleep512.png,sleep/public/app.webmanifest,sleep/public/sw.js,sleep/public/index.html"
-          target: /var/www/sleep.smarbiz.sbs/
-          strip_components: 2
-      - run: |
-          curl -fsS https://sleep.smarbiz.sbs/ -o /tmp/live
-          cmp /tmp/live sleep/public/index.html
-          curl -fsS https://sleep.smarbiz.sbs/library.js -o /dev/null
+          script: |
+            set -eu
+            f=/etc/nginx/conf.d/sleep.smarbiz.sbs.conf
+            grep -q 'server_name sleep.smarbiz.sbs;' "$f"
+            grep -q 'root /var/www/sleep.smarbiz.sbs;' "$f"
+            sha256sum "$f" /var/www/sleep.smarbiz.sbs/index.html
+            command -v python3 systemctl
+            python3 -c 'import sqlite3,ssl,sys; print(sys.version.split()[0],sqlite3.sqlite_version)'
+            command -v ffprobe || true
+            df -Pm /var/www/sleep.smarbiz.sbs | awk 'NR==2{print "Available MB:",$4}'
+            nginx -t 2>/dev/null
