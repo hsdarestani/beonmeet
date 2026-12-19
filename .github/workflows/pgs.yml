@@ -2,7 +2,8 @@ name: PGS isolated demo
 on:
   push:
     branches: [pgs-digital]
-    paths: ['.github/workflows/pgs.yml']
+    paths:
+      - '.github/workflows/pgs.yml'
 permissions:
   contents: read
 jobs:
@@ -24,4 +25,5 @@ jobs:
             which nginx caddy certbot docker || :
             ls /etc/nginx/sites-enabled /etc/caddy /opt | head -70
             ss -ltn | grep -E ':(80|443|18735) ' || :
+            docker network ls
             echo PGS_END
