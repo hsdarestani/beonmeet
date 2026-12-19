@@ -19,7 +19,29 @@ jobs:
           password: ${{ secrets.PASS }}
           script: |
             set -eu
-            nginx -t
-            command -v certbot
-            test -d /etc/nginx/conf.d
-            if nginx -T 2>/dev/null | grep -q 'server_name sleep.smarbiz.sbs'; then echo EXISTING; else echo AVAILABLE; fi
+            h=sleep.smarbiz.sbs
+            f=/etc/nginx/conf.d/$h.conf
+            mkdir -p /var/www/$h
+            if ! test -s /etc/letsencrypt/live/$h/fullchain.pem; then
+              echo "server { listen 80; server_name $h; root /var/www/$h; }" > "$f"
+              nginx -t && systemctl reload nginx
+              certbot certonly --webroot -w /var/www/$h -d "$h" --non-interactive --agree-tos --register-unsafely-without-email
+            fi
+            cat > "$f" <<EOF
+            server { listen 80; server_name $h; location /.well-known/acme-challenge/ { root /var/www/$h; } location / { return 301 https://$h\$request_uri; } }
+            server {
+              listen 443 ssl;
+              server_name $h;
+              ssl_certificate /etc/letsencrypt/live/$h/fullchain.pem;
+              ssl_certificate_key /etc/letsencrypt/live/$h/privkey.pem;
+              root /var/www/$h;
+              charset utf-8;
+              add_header X-Content-Type-Options nosniff;
+              add_header Referrer-Policy no-referrer;
+              add_header X-Frame-Options DENY;
+              add_header Cache-Control "no-cache";
+            }
+            EOF
+            nginx -t && systemctl reload nginx
+      - run: |
+          curl -fsSL https://huggingface.co/rhasspy/piper-voices/resolve/main/voices.json | python -c "import json,sys; print([v for v in json.load(sys.stdin) if v.startswith('fa_')])"
