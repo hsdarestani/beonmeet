@@ -144,7 +144,7 @@ export function seed() {
     notes: "",
   }));
   let jobs = seq(80).map((id) => {
-    let s = id < 60 ? id % 35 : (id - 59) % 35;
+    let s = id < 60 ? id % 35 : id === 65 ? 0 : (id - 59) % 35;
     return {
       id,
       s,

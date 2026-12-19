@@ -132,6 +132,7 @@ let D: any = seed(),
   offline = false,
   saveAgain = false,
   db,
+  syncError = "",
   revision = 0;
 const customer = (s) => D.customers[D.sites[s].c],
   who = (t) => D.team[t]?.name || "Offen",
@@ -185,6 +186,7 @@ function go(n, f = {}) {
   render();
 }
 function enter(r) {
+  job = null;
   role = r;
   go([0, 13, 10, 1][r]);
 }
@@ -222,9 +224,10 @@ function save(label, s = site) {
 function local() {
   db.transaction("cache", "readwrite")
     .objectStore("cache")
-    .put({ D, revision, pending: true }, "data");
+    .put({ D, revision, until: Date.now() + 86400000, pending: true }, "data");
 }
 async function persist() {
+  syncError = "";
   local();
   if (busy) {
     saveAgain = true;
@@ -239,15 +242,27 @@ async function persist() {
     });
     if (r.status === 409) {
       offline = true;
-      msg("Andere Sitzungsversion. Bitte neu laden.");
+      syncError =
+        "Sitzung abgelaufen oder in anderem Tab geändert. Bitte neu laden.";
       return;
     }
-    if (!r.ok) throw Error();
+    if (!r.ok) {
+      syncError =
+        r.status === 413
+          ? "Fotos zu groß. Nur lokal gespeichert."
+          : r.status === 400
+            ? "Daten prüfen. Nur lokal gespeichert."
+            : "";
+      throw Error();
+    }
     revision = (await r.json()).revision;
     offline = false;
     db.transaction("cache", "readwrite")
       .objectStore("cache")
-      .put({ D, revision, pending: saveAgain }, "data");
+      .put(
+        { D, revision, until: Date.now() + 86400000, pending: saveAgain },
+        "data",
+      );
   } catch {
     offline = true;
   } finally {
@@ -274,21 +289,32 @@ async function start() {
       let data = await resp.json();
       revision = data.revision;
       if (data.D) D = data.D;
-      if (cached?.pending && cached.revision === revision && revision > 0) {
+      if (
+        cached?.pending &&
+        cached.until > Date.now() &&
+        cached.revision === revision &&
+        revision > 0
+      ) {
         D = cached.D;
         persist();
       } else if (!data.D) persist();
       else
         db.transaction("cache", "readwrite")
           .objectStore("cache")
-          .put({ D, revision }, "data");
+          .put({ D, revision, until: Date.now() + 86400000 }, "data");
     } catch {
       offline = true;
-      if (cached) {
+      if (cached && cached.until > Date.now()) {
         D = cached.D;
         revision = cached.revision;
       }
     }
+    window.onhashchange = () => {
+      if (location.hash) {
+        scan(location.hash.slice(1));
+        history.replaceState(null, "", "/");
+      }
+    };
     let hash = location.hash.slice(1);
     if (hash) {
       scan(hash);
@@ -475,6 +501,7 @@ function step(n) {
     enter(0);
     return;
   }
+  job = null;
   role = n === 4 ? 1 : n === 6 ? 2 : 0;
   site = client = 0;
   if (n === 4) {
@@ -614,6 +641,8 @@ function App() {
               )}
               <button
                 className="user"
+                title="Perspektive wechseln"
+                aria-label="Perspektive wechseln"
                 onClick={() =>
                   show(
                     <Dialog title="Perspektive wechseln">
@@ -637,6 +666,7 @@ function App() {
                   }
                 />
                 <span>{roles[role]}</span>
+                <b className="mobileRole">Rolle</b>
                 <ChevronDown size={16} />
               </button>
             </header>
@@ -666,7 +696,7 @@ function App() {
       )}
       {offline && (
         <div className="offline">
-          Lokal gespeichert · Synchronisierung ausstehend
+          {syncError || "Lokal gespeichert · Synchronisierung ausstehend"}
         </div>
       )}
       {tour >= 0 && (
@@ -1164,16 +1194,38 @@ function Form({
   button = "Speichern",
   extra = null,
 }) {
-  let [o] = use(() => ({ ...obj })),
+  let key = title.startsWith("Kontrolle · ")
+    ? "pgs-draft-" + title + "-" + (obj.j ?? "solo")
+    : null;
+  let [o] = use(() => {
+      if (key) {
+        try {
+          let draft = JSON.parse(sessionStorage.getItem(key));
+          if (draft?.date === today) return draft;
+        } catch {}
+      }
+      return { ...obj };
+    }),
     [, refresh] = use(0),
     [err, E] = use("");
-  renderForm = () => refresh((i) => i + 1);
+  renderForm = () => {
+    if (key) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(o));
+      } catch {
+        E("Lokaler Entwurfsspeicher voll.");
+      }
+    }
+    refresh((i) => i + 1);
+  };
   return (
     <Dialog title={title}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          E(submit(o) || "");
+          let error = submit(o);
+          if (!error && key) sessionStorage.removeItem(key);
+          E(error || "");
         }}
       >
         <div className="form">
@@ -1356,6 +1408,12 @@ function editJob(j = null, s = 0, date = today, interval = 0) {
         </>
       )}
       submit={(o) => {
+        if (
+          j &&
+          (findings(j).length || D.reports.some((r) => r.j === j.id)) &&
+          (o.s !== j.s || o.t !== j.t || o.date !== j.date)
+        )
+          return "Dokumentierter Einsatz: Objekt, Datum und Techniker sind festgelegt.";
         if (!D.sites[o.s]) return "Bitte zuerst ein Objekt anlegen.";
         if (
           !Number.isInteger(o.count) ||
@@ -1381,7 +1439,7 @@ function editJob(j = null, s = 0, date = today, interval = 0) {
         client = D.sites[site].c;
         planDate = o.date;
         save(j ? "Einsatz aktualisiert" : "Einsatz geplant", o.s);
-        go(1);
+        go(1, { focus: a[0].id });
       }}
     />,
   );
@@ -1420,6 +1478,27 @@ function Calendar() {
       >
         <Add date={d} />
       </Title>
+      {filters.focus != null && (
+        <div className="handoff">
+          <CheckCircle2 />
+          <div className="grow">
+            <b>{at(D.jobs[filters.focus].s)}</b>
+            <small>
+              {fmt(D.jobs[filters.focus].date)} · {D.jobs[filters.focus].time}{" "}
+              Uhr · {who(D.jobs[filters.focus].t)}
+            </small>
+          </div>
+          <button
+            className="outline"
+            onClick={() => {
+              role = 1;
+              viewJob(D.jobs[filters.focus]);
+            }}
+          >
+            Als Techniker öffnen <ArrowRight />
+          </button>
+        </div>
+      )}
       <div className="tools">
         <Tabs list={["Tag", "Woche", "Monat", "Route"]} value={mode} set={M} />
         <button onClick={() => shift(-1)}>‹</button>
@@ -1478,7 +1557,12 @@ function Calendar() {
                     }
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
+                      if (!e.dataTransfer.getData("job")) return;
                       let a = D.jobs[+e.dataTransfer.getData("job")];
+                      if (a && (a.status === 4 || findings(a).length))
+                        return msg(
+                          "Dokumentierter Einsatz kann nicht verschoben werden.",
+                        );
                       if (!a) return;
                       let b = { ...a, date, t: mode ? a.t : r.id };
                       if (clash(b)) return msg("Terminkonflikt");
@@ -1542,6 +1626,7 @@ function Calendar() {
 }
 function Monitoring() {
   let [f, F] = use(""),
+    [zoom, Z] = use(false),
     [adding, A] = use(false),
     [tab, B] = use(0),
     s = D.sites[site],
@@ -1622,6 +1707,9 @@ function Monitoring() {
           <div className="row">
             <h2>{s.building}</h2>
             <Tag>{list.length} Punkte</Tag>
+            <button className="zoomButton" onClick={() => Z(!zoom)}>
+              {zoom ? "Einpassen" : "Vergrößern"}
+            </button>
           </div>
           <div className="legend">
             {states.map((n, i) => (
@@ -1631,7 +1719,7 @@ function Monitoring() {
               </span>
             ))}
           </div>
-          <div className="scroll">
+          <div className={"scroll floor " + (zoom ? "zoom" : "")}>
             <Plan
               site={s}
               points={list}
@@ -1750,11 +1838,17 @@ function scan(value) {
   }
   if (!D.points[i]) return false;
   let p = D.points[i];
-  if (page < 0) {
+  if (page < 0 || role === 2) {
     role = 1;
     tech = D.sites[p.s].t;
   }
-  if (site !== p.s || page !== 4) plan(p.s, job?.s === p.s ? job : null);
+  if (site !== p.s || page !== 4) {
+    const active =
+      job?.s === p.s && job.status < 4
+        ? job
+        : D.jobs.findLast((j) => j.s === p.s && j.status === 3);
+    plan(p.s, active || null);
+  }
   point(p);
   return true;
 }
@@ -1897,6 +1991,8 @@ function inspect(p) {
       submit={(o) => {
         if (o.state === 2 && !o.action.trim())
           return "Bitte eine Maßnahme dokumentieren.";
+        if (o.next < today)
+          return "Nächste Kontrolle liegt in der Vergangenheit.";
         p.hist.unshift(o);
         p.state = o.state;
         p.pest = o.pest;
@@ -2065,7 +2161,7 @@ function Finish({ j }) {
               min="1"
               defaultValue={Math.max(
                 1,
-                Math.round((Date.now() - j.started) / 60000) || 60,
+                j.started ? Math.ceil((Date.now() - j.started) / 60000) : 60,
               )}
               required
             />
@@ -2294,6 +2390,20 @@ function Preview({ r }) {
     { j, c, s, name, num, rows } = reportData(r, type);
   return (
     <Dialog title="Berichtsvorschau" wide>
+      {role === 1 && (
+        <div className="handoff">
+          <CheckCircle2 />
+          <b className="grow">Im Kundenportal verfügbar</b>
+          <button
+            onClick={() => {
+              client = s.c;
+              enter(2);
+            }}
+          >
+            Zum Kundenportal <ArrowRight />
+          </button>
+        </div>
+      )}
       <div className="tools">
         <Select list={templates} value={type} set={T} num={false} />
         <button className="primary" onClick={() => getPDF(r, type)}>
@@ -3334,7 +3444,10 @@ function SettingsPage() {
           Alle Daten sind frei erfunden. Rollen dienen der Vorschau. Bitte keine
           echten Daten hochladen. Änderungen bleiben in diesem Browser und
           werden bei Verbindung mit der Demo synchronisiert. Die Kamera
-          erfordert eine Freigabe. Für den ersten Aufruf ist Internet nötig.
+          erfordert eine Freigabe. Die Sitzung läuft nach 24 Stunden ab.
+          Gespeicherte Kontrollen werden bei erneuter Verbindung synchronisiert.
+          Unfertige Kontrollen bleiben als Entwurf in diesem Tab. Für den ersten
+          Aufruf und neue Funktionen ist Internet nötig.
         </p>
         <button className="outline" onClick={() => step(0)}>
           Tour starten
@@ -3350,6 +3463,7 @@ function SettingsPage() {
                 <button
                   className="primary"
                   onClick={() => {
+                    sessionStorage.clear();
                     D = seed();
                     job = null;
                     site = client = tech = 0;

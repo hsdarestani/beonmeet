@@ -1337,3 +1337,79 @@ summary {
     transition: none !important;
   }
 }
+.handoff {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  border: 1px solid #cee5d9;
+  background: #f1faf5;
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin: 0 0 16px;
+}
+.handoff > svg {
+  color: #168661;
+}
+.mobileRole,
+.zoomButton {
+  display: none;
+}
+@media (max-width: 700px) {
+  .mobileRole,
+  .zoomButton {
+    display: block;
+    font-size: 12px;
+  }
+  .user .avatar {
+    display: none;
+  }
+  .zoomButton {
+    color: #984609;
+  }
+  .floor:not(.zoom) .plan {
+    min-width: 0;
+  }
+  .floor:not(.zoom) .pin {
+    width: 26px;
+    height: 26px;
+    border-width: 1px;
+    box-shadow: 0 1px 3px #0003;
+    font-size: 10px;
+  }
+  .floor:not(.zoom) .drawing text {
+    font-size: 22px;
+  }
+  .floor.zoom .plan {
+    min-width: 720px;
+  }
+  .handoff button {
+    width: 100%;
+    justify-content: center;
+  }
+  .special main {
+    padding-bottom: 36px;
+  }
+  .special .field {
+    padding: 18px;
+  }
+  .special .field .row:last-child {
+    color: #954606;
+  }
+  .dialog .handoff {
+    padding: 9px;
+    gap: 4px;
+  }
+  .dialog .handoff button {
+    min-height: 32px;
+  }
+  .title .row .primary {
+    font-size: 13px;
+  }
+  .toast {
+    bottom: 8px;
+    font-size: 12px;
+    width: max-content;
+    max-width: 90vw;
+  }
+}

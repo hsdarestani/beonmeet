@@ -2,20 +2,35 @@ name: PGS isolated demo
 on:
   push:
     branches: [pgs-digital]
-    paths: ['.github/workflows/pgs.yml']
+    paths: ['.github/workflows/pgs.yml', 'pgs/**']
 permissions:
   contents: read
 jobs:
   demo:
     runs-on: ubuntu-24.04
     steps:
-      - name: Confirm public DNS and TLS
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build PGS
+        working-directory: pgs
         run: |
-          set -eu
-          curl -fsS https://pgs.smarbiz.sbs/ | grep -q 'PGS Digital'
-          curl -fsS https://pgs.smarbiz.sbs/api | grep -q revision
-          curl -fsS https://beonmeet.smarbiz.sbs/ -o /dev/null
-          curl -fsS https://videojob.smarbiz.sbs/ -o /dev/null
+          npm ci --no-audit --ignore-scripts
+          npm run build
+          cp node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2 public/i.woff2
+          cp node_modules/@fontsource-variable/inter/LICENSE public/font-license.txt
+          tar czf ../release.tar.gz public nginx.conf server.mjs deploy.sh
+      - uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: release.tar.gz
+          target: /opt/pgs-digital/
       - uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
@@ -24,11 +39,18 @@ jobs:
           password: ${{ secrets.PASS }}
           script: |
             set -eu
-            echo HEALTH
-            docker events --since 1797684955 --until 1797684990 --filter type=container --filter event=die --format '{{.Actor.Attributes.image}} {{.Actor.Attributes.exitCode}}' | awk '{ if ($1 ~ /playwright|browserless|chrom|puppeteer/) print "browser job exit", $2;else print "container exit", $2 }'
-            docker ps -a --filter status=exited --filter since=pgs-digital --format '{{.Status}}'|head -6
-            docker ps --format '{{.Names}} {{.Status}}' | awk '/beonmeet|videojob|pgs-digital/ {print}'
-            docker stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' pgs-digital
-            du -sh /opt/pgs-digital/data
-            docker image inspect node:24-alpine --format '{{.Size}}'
-            echo END_HEALTH
+            cd /opt/pgs-digital
+            tar xzf release.tar.gz deploy.sh
+            bash deploy.sh
+            running=$(docker ps --format '{{.Names}}' |while read x;do printf '%s' "$x"|sha256sum|cut -c1-64;done)
+            n=0
+            for name in 869fe8bdda15fdaaeba897098e4cc3f961ca6eecdafad95765f577a5c1bf65e1 afc40c30184fbaee8e578b66406f5870557978eb607ce22a2fda7a56c2fd839b 15d8676a2456b03b9d1b3fe38ee93da6de90273cedd27c17242ccb1f143e2b0d 40151c69125ec77d1000fb849968eec8ebdae96e2de5c7536b9dd1420bd66fc7 f7db7b44804a0e2348d6acc6fce562b4471cad7e199f0b1f96aa2a8ac7c80bb1 5164e158a324dea82236a188a4d955c63ac3472c12bd954e54eeef56343cdcb3 014978d88927f840951f5555676988ddeea53aacad9e75c523078bece129b321 3fe51265e85e0b02b6ee826c8d16b146cf8ee512584e40d805e6ec0c12113e12 c7ce713b8fe28c52a3e551fb54ac318a77c9d533a2575906b08dc98d28fe1df3 559eae7fc617a3dd0cd6f8d2f2d1545556fdb6f588e65c100816c71c7e378d61 bcfff89e37d75545e0953302cad8b6284aead38f095e30c19b3d803aa5cb1a50 89355ad43be70b2364a61fbd58ec6d6b4be2d813d6a89448581788170dc14615 7c49bd1c3b6dca06c967308a30fbdbdfa888cfa3827446a932c6f24173d24a7a 8564f090d86ec37345e78e0a4ee30fa2ddc172f2b2bbd85e1d07c914d395c12d 9cfc348bb077e674bfd18dde489fdfaed313cd590844237e92aa6583d4714d00 102443a470f109491811061e8175f79e774647429ed8e92ff2c4c8839d787992 18ac6a2f9e7030cb1d31dbc2d2fca0736202c7f334cbd897afc99e11406749f1 f935f937e32fa588628ee1fc4bd47481ed326ab9dd41ffbd62d2a46d9d503545 e4a8deccf9891fbc28a1114f2312f1b6cb2383599799c9a3a101300f0bc69a8a 694297bea4a7e1e92a231e836b94691737f478f98a005dbe720e14c868eb87ea ea614c5da766b273953c9f0e8430874274e2e21cad99999ba6637535c0043559 3866e1b2bf1a30c1963f3a816af6a7f305b47f6a2d53d61ed555b6e566ba60df 7f931d32514dc6373a62630d641ebb3606bcd4b07c10068452b2875e817a62fa 04b744a1ebadd9ecd3e435dfa5691f3b405d405a6f873e5ee11a5f47814a76a9 85b46e9d0da1d6c1faea48af64d00ddd8565d9482b6cce5599d5a716c521eba6 a104822ace6807b1b57da6636ef1d8f57130976db34f4bf01c0b190c7fc05a2e e824cac2e1c9f6edd8127f2cd1b856885e384159e15af9f1b4903db182742f15 7d191cd202985a77f397d3b85e655a5838b5cf4227d7a78937333d59f9b720ad e5786b42df574d1d6876de357dde28e557aeb4e735971accd9071e74bde4e1e3 90214aafd5e57d865850719846a70465ce7316a9a1e203c7a5c2a9291fc7f37e 0b46ae84b4eb756353bf6ef92f2c6e2f9366974728ceac4060dc650935765629 c5a7d37fe5d23b6e225ab3f293ad61ddb58fd88ee68e41c8d350c93471e36968 d3d88bfa578b15f3b9f83b22683bcb6c3528d2ba4ccf888a366c77cce83b89ff;do echo "$running"|grep -qx "$name" || n=$((n+1));done
+            echo "Missing persistent services: $n"
+            test "$n" = 0
+      - name: Public HTTPS checks
+        run: |
+          set -eu
+          curl -fsS https://pgs.smarbiz.sbs/ | grep -q 'PGS Digital'
+          curl -fsS https://pgs.smarbiz.sbs/api | grep -q revision
+          curl -fsS https://beonmeet.smarbiz.sbs/ -o /dev/null
+          curl -fsS https://videojob.smarbiz.sbs/ -o /dev/null

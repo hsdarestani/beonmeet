@@ -3,11 +3,13 @@ set -euo pipefail
 cd /opt/pgs-digital
 exec 8>.lock
 flock -w 30 8
-test -s acme/../release.tar.gz
+test -s release.tar.gz
 test -s /etc/letsencrypt/live/pgs.smarbiz.sbs/fullchain.pem
 test "$(df --output=avail -k /opt|tail -1)" -gt 3000000
 nginx -t
-docker ps --format '{{.Names}}' |grep -v '^pgs-digital$'|sort >/tmp/pgs-before-$$ || :
+before=$(mktemp)
+trap 'rm -f "$before"' EXIT
+docker ps --format '{{.Names}}' |grep -v '^pgs-digital$'|sort >"$before" || :
 dir=app-$(date +%s)
 mkdir "$dir"
 tar xzf release.tar.gz -C "$dir"
@@ -17,12 +19,16 @@ docker network inspect pgs-private >/dev/null 2>&1 || docker network create pgs-
 mkdir -p data
 chown 1000:1000 data
 chmod 700 data
+if cmp -s live/server.mjs "$dir/server.mjs" && curl -fsS http://127.0.0.1:18735/api |grep -q revision;then
+ echo "Backend unchanged"
+else
 if docker inspect pgs-digital >/dev/null 2>&1;then
  test "$(docker inspect -f '{{index .Config.Labels "pgs.demo"}}' pgs-digital)" = yes
  docker rm -f pgs-digital
 fi
 docker run -d --name pgs-digital --label pgs.demo=yes --restart unless-stopped --network pgs-private -p 127.0.0.1:18735:8080 --memory 160m --cpus .45 --user 1000:1000 --pids-limit 48 --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/data:/data" -v "$PWD/$dir/server.mjs:/server.mjs:ro" -e DB=/data/demo.sqlite node:24-alpine node /server.mjs
 sleep 2
+fi
 curl -fsS http://127.0.0.1:18735/api |grep -q revision
 ln -s "$dir" next-$$
 mv -Tf next-$$ live
@@ -40,6 +46,4 @@ curl -fsS --resolve beonmeet.smarbiz.sbs:443:127.0.0.1 https://beonmeet.smarbiz.
 echo PGS_OK
 docker stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' pgs-digital
 du -sh "$dir" data
-docker ps --format '{{.Names}}'|sort >/tmp/pgs-after-$$
-echo "Missing containers: $(comm -23 /tmp/pgs-{before,after}-$$|wc -l)"
-rm /tmp/pgs-{before,after}-$$
+echo "Missing containers: $(comm -23 "$before" <(docker ps --format '{{.Names}}' |sort)|wc -l)"
