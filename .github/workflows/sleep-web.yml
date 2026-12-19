@@ -2,7 +2,7 @@ name: Publish sleep web app
 on:
   push:
     branches: [apps/sleep-smarbiz]
-    paths: ['sleep/public/index.html','.github/workflows/sleep-web.yml']
+    paths: ['sleep/public/index.html','sleep/public/app.webmanifest','sleep/public/sw.js','sleep/art/**','.github/workflows/sleep-web.yml']
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,8 @@ jobs:
           f2a9da2780fd7b3af1d4f710ff0c585b2f1c2379f357a9e1e7527c20ef2f5f7c  moon.webp
           0e2dff169a62ea6f9f1c4509261df35c2d5a1f62cf10ff7f3f260b2c9a2f0132  tales.webp
           836fae7d42d83faa249bc00e0099592be98a1fa260d22d82f269b6091e585627  bold.woff2
+          a0baac3b5de2cc0ab360ccd8cd0ba6002924d74e41c5368e92e349d05ba1bc34  sleep192.png
+          bb6499c75d1c7687bf13d847fcc22a0092ee2aaa3c32e00633ac6be122e8e99d  sleep512.png
           END
       - uses: appleboy/scp-action@v1
         with:
@@ -25,7 +27,7 @@ jobs:
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: "sleep/public/moon.webp,sleep/public/tales.webp,sleep/public/bold.woff2,sleep/public/index.html"
+          source: "sleep/public/moon.webp,sleep/public/tales.webp,sleep/public/bold.woff2,sleep/public/sleep192.png,sleep/public/sleep512.png,sleep/public/app.webmanifest,sleep/public/sw.js,sleep/public/index.html"
           target: /var/www/sleep.smarbiz.sbs/
           strip_components: 2
       - run: |
