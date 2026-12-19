@@ -1,0 +1,24 @@
+{
+  "name": "خوابان | همراه شب‌های آرام",
+  "short_name": "خوابان",
+  "lang": "fa",
+  "dir": "rtl",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0a0e1e",
+  "background_color": "#0a0e1e",
+  "icons": [
+    {
+      "src": "/sleep192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/sleep512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
