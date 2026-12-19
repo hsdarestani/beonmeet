@@ -9,28 +9,13 @@ jobs:
   demo:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Build PGS
-        working-directory: pgs
+      - name: Confirm public DNS and TLS
         run: |
-          npm ci --no-audit --ignore-scripts
-          npm run build
-          cp node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2 public/i.woff2
-          cp node_modules/@fontsource-variable/inter/LICENSE public/font-license.txt
-          tar czf ../release.tar.gz public nginx.conf server.mjs deploy.sh
-      - uses: appleboy/scp-action@v1
-        with:
-          host: 143.20.60.195
-          port: 9011
-          username: root
-          password: ${{ secrets.PASS }}
-          source: release.tar.gz
-          target: /opt/pgs-digital/
+          set -eu
+          curl -fsS https://pgs.smarbiz.sbs/ | grep -q 'PGS Digital'
+          curl -fsS https://pgs.smarbiz.sbs/api | grep -q revision
+          curl -fsS https://beonmeet.smarbiz.sbs/ -o /dev/null
+          curl -fsS https://videojob.smarbiz.sbs/ -o /dev/null
       - uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
@@ -39,6 +24,11 @@ jobs:
           password: ${{ secrets.PASS }}
           script: |
             set -eu
-            cd /opt/pgs-digital
-            tar xzf release.tar.gz deploy.sh
-            bash deploy.sh
+            echo HEALTH
+            docker events --since 1797684955 --until 1797684990 --filter type=container --filter event=die --format '{{.Actor.Attributes.image}} {{.Actor.Attributes.exitCode}}' | awk '{ if ($1 ~ /playwright|browserless|chrom|puppeteer/) print "browser job exit", $2;else print "container exit", $2 }'
+            docker ps -a --filter status=exited --filter since=pgs-digital --format '{{.Status}}'|head -6
+            docker ps --format '{{.Names}} {{.Status}}' | awk '/beonmeet|videojob|pgs-digital/ {print}'
+            docker stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' pgs-digital
+            du -sh /opt/pgs-digital/data
+            docker image inspect node:24-alpine --format '{{.Size}}'
+            echo END_HEALTH

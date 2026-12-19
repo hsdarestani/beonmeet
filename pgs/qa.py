@@ -2,7 +2,7 @@ from playwright.sync_api import sync_playwright
 import os,sys
 url=os.environ.get('URL','http://127.0.0.1:8080')
 w=sync_playwright().start()
-b=w.chromium.launch(executable_path='/tmp/chromium',args=['--no-sandbox'])
+b=w.chromium.launch(proxy={'server':os.environ['HTTPS_PROXY']} if url.startswith('https') and 'HTTPS_PROXY' in os.environ else None,executable_path=os.environ.get('CHROMIUM'),args=['--no-sandbox'])
 p=b.new_page(viewport={'width':1440,'height':965},locale="de-DE",accept_downloads=True)
 p.set_default_timeout(20000)
 p.on('pageerror',lambda e: print('JSERROR',e))
