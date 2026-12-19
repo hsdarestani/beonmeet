@@ -1,0 +1,25 @@
+name: Publish sleep web app
+on:
+  push:
+    branches: [apps/sleep-smarbiz]
+    paths: ['sleep/public/index.html','.github/workflows/sleep-web.yml']
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: "sleep/public/index.html"
+          target: /var/www/sleep.smarbiz.sbs/
+          strip_components: 2
+      - run: |
+          curl -fsS https://sleep.smarbiz.sbs/ -o /tmp/live
+          cmp /tmp/live sleep/public/index.html
+          curl -fsS https://sleep.smarbiz.sbs/library.js -o /dev/null
