@@ -40,12 +40,13 @@ function tab(p,remember=true){
  ui.page=p;ui.modal='';ui.player=false;ui.edit=false;render();scrollTo(0,0)
 }
 addEventListener('popstate',e=>{
- if(ui.modal){ui.modal='';render();return}
+ if(ui.modal){if(ui.modal==='mind')ui.mind={step:0};ui.modal='';render();return}
  if(ui.player){if(A.state?.rescue){A.finish();return}ui.player=false;render();return}
  if(ui.edit){ui.edit=false;render();return}
  if(d.onboarded)tab(e.state?.page||'home',false)
 })
 function begin(o){
+ if(o.voice&&!get(o.voice)?.audio)return notice('این روایت فعلاً در دسترس نیست.')
  if(o.voice&&get(o.voice)?.pro&&!plus())return offer()
  if(!navigator.onLine&&[o.voice,...Object.keys(o.levels)].some(id=>id&&!ui.down.includes(id))){
   if(o.rescue||o.voice?.startsWith('breathe')){o={...o,levels:{},voice:''};notice('راهنما بدون صدا ادامه دارد.')}
@@ -103,10 +104,11 @@ async function downloads(){
 async function getAudio(a){
  if(loading)return
  let ids=a==='current'?Object.keys(A.state.levels):[a]
+ if(!cfg.downloads)return notice('دانلود فعلاً غیرفعال است.')
  if(!ids.length)return notice('صدایی در این ترکیب نیست.')
  if(!window.caches)return notice('دانلود در این مرورگر در دسترس نیست.')
  const c=await caches.open(A.cache),remove=ids.every(id=>ui.down.includes(id))
- if(!remove&&!plus()&&new Set(ui.down.concat(ids)).size>3)return offer()
+ if(!remove&&!plus()&&new Set(ui.down.concat(ids)).size>3)return notice('سه دانلود رایگان داری. ابتدا یکی را از مدیریت دانلودها بردار.')
  loading=true
  try{
   notice(remove?'در حال حذف…':'در حال دریافت صدا…')
@@ -142,10 +144,11 @@ async function auth(){
  const guest=d,migrate=checked('import')
  const account=await api(ui.join?'join':'login',{name:val('user').toLowerCase(),password:val('pass')})
  if(A.state)A.finish()
- attach(account);write('kh:account',true)
+ ui.mind={step:0};ui.issue=null;attach(account);write('kh:account',true)
  if(ui.join&&migrate)Object.assign(d,guest)
  d.onboarded=true;save();tab('home');notice('وارد حساب شدی.')
 }
+window.addEventListener('storage',e=>{if(e.key==='kh:account'){if(A.state)A.pause();location.reload()}})
 document.addEventListener('submit',async e=>{
  e.preventDefault();let f=e.target,b=f.querySelector('button.primary')
  if(b)b.disabled=true
@@ -182,7 +185,7 @@ async function handle(action){
  case 'done':case 'first':return setup(k==='first')
  case 'edit':ui.p={...d.profile};ui.step=0;ui.edit=true;ui.modal='';ui.player=false;scrollTo(0,0);break
  case 'pick':ui.issue=+a;return modal('pick',a)
- case 'start':return begin(rec())
+ case 'start':if(rec().issue===3)return rescue();return begin(rec())
  case 'rescue':ui.awake=false;return rescue()
  case 'low':ui.low=!ui.low;ui.awake=true;break
  case 'nightVoice':{
@@ -195,9 +198,9 @@ async function handle(action){
  case 'finish':return A.finish()
  case 'toggle':return s.playing?A.pause():A.play()
  case 'seek':return A.seek(A.position()+Number(a))
- case 'layer':return A.add(a)
+ case 'layer':if(!track(a)?.audio)return notice('صدا در دسترس نیست.');if(track(a).pro&&!plus()&&!s.rescue)return notice('این لایه برای اعضای پلاس است.');return A.add(a)
  case 'mixer':if(!s)begin({title:'ترکیب من',minutes:20,levels:{b0:40},voice:''});if(!A.state)return;return modal('mixer')
- case 'mixName':if(!Object.keys(s.levels).length)return notice('اول یک صدا انتخاب کن.');if(!plus()&&d.mixes.length)return offer();return modal('mixName')
+ case 'mixName':if(!Object.keys(s.levels).length)return notice('اول یک صدا انتخاب کن.');if(!plus()&&d.mixes.length)return notice('یک ترکیب رایگان ذخیره کردی. برای ترکیب بیشتر بعد از جلسه، بخش پلاس را ببین.');return modal('mixName')
  case 'saveMix':{
   const name=val('name').trim();if(!name)return notice('یک نام انتخاب کن.')
   d.mixes.push({name,levels:{...s.levels}});save();notice('در شنیدنی‌ها ذخیره شد.');return close()
@@ -260,7 +263,7 @@ async function handle(action){
  case 'sync':await sync();return modal('account')
  case 'resolve':resolve(!!+a);return modal('account')
  case 'export':return downloadFile('khaaban-'+day()+'.json',JSON.stringify({name:me?.name,records:d,journal:privateList(),resume:read(resumeKey()),demoUntil:me?.plus||read('kh:plus')},null,2))
- case 'logout':if(s)A.finish();await leave();ui.issue=null;ui.p={};ui.step=0;ui.days=7;ui.modal='';break
+ case 'logout':if(s)A.finish();await leave();ui.mind={step:0};ui.issue=null;ui.p={};ui.step=0;ui.days=7;ui.modal='';break
  case 'refresh':{
   const reg=await navigator.serviceWorker?.getRegistration()
   if(reg)await reg.update()

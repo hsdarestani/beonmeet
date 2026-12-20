@@ -163,7 +163,7 @@ export function volume(id,v){
 export function finish(done=false){
  const s=state;if(!s)return
  clearInterval(tickId);snapshot();s.playing=false;state=null;retire(s);media()
- if(s.rescue)write(resumeKey(),null)
+ if(s.rescue||s.item.duration<1&&!(s.lines[s.voice]?.el.currentTime>4))write(resumeKey(),null)
  if(done){
   write(resumeKey(),null);s.item.complete=true;event('finish',s.kind)
  }
@@ -173,7 +173,7 @@ export function finish(done=false){
 export async function download(id){
  const t=track(id)
  if(!t?.audio||!('caches' in window))throw Error('ذخیرهٔ آفلاین در این مرورگر در دسترس نیست.')
- const c=await caches.open(cache),res=await fetch(t.audio)
+ const c=await caches.open(cache),res=await fetch(t.audio+"?download=1",{cache:"no-store"})
  if(!res.ok||res.status===206)throw Error('دریافت صدا کامل نشد.')
  await c.put(t.audio,res)
 }

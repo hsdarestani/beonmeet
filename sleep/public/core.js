@@ -41,8 +41,8 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  const last=recent.at(-1)
  const night=h>=1&&h<5&&!p.shift
  const i=issue??(night&&p.awaken>0&&!lesson?3:p.issue??(p.race?0:p.noise?4:p.shift?5:p.goal===1||awake>=3?3:p.goal===2?5:p.goal===3?2:7))
- const [, ,base,sc,title,why]=issues[i]
- const short=last?.help===-1||logs.filter(x=>x.energy<=2&&x.energy>0).length>=3
+ const [, ,base,sc,title,why]=issues[i]||issues[7]
+ const short=last?.help===-1||logs.filter(x=>x.q>0&&x.q<=2).length>=3||logs.filter(x=>x.energy<=2&&x.energy>0).length>=3
  let time=minutes||(i===3?5:short||p.latency===0?8:p.latency>=2?20:12)
  if(!minutes&&p.wake&&!p.shift){let [a,b]=p.wake.split(':').map(Number),left=(a*60+b-h*60-new Date(now).getMinutes()+1440)%1440;if(left<45)time=5}
  let voice=lesson?.action??base
@@ -54,7 +54,7 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  for(const s of options){
    const key=s.voice+JSON.stringify(s.levels)
    const prev=ranked.get(key)
-   ranked.set(key,{s,score:(prev?.score||0)+(s.help===1?4:s.help===-1?-5:0)+(s.complete?.25:0),positive:s.help===1||!!prev?.positive})
+   ranked.set(key,{s,score:(prev?.score||0)+(s.help===1?4:s.help===-1?-5:0)+(s.complete ? .25 : 0),positive:s.help===1||!!prev?.positive})
  }
  const best=[...ranked.values()].filter(o=>o.positive&&o.score>1&&o.s.help!==-1).sort((a,b)=>b.score-a.score)[0]?.s
  if(best&&i!==3&&(!lesson||best.voice===lesson.action)){
@@ -73,9 +73,10 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  if(p.pref==='silent'){levels={};reason='سکوت را انتخاب کردی. راهنما روی صفحه همراهت می‌ماند.'}
  if(p.pref==='music'&&!best)levels={b7:42}
  if(p.pref==='nature')delete levels.b7
- if(!voice&&p.pref!=='silent'&&!best)reason=p.narrator?'برای این تمرین هنوز صدای دلخواهت را نداریم. امشب با صدای محیط شروع کن.':'صدای بدون گفتار را امتحان کن. می‌توانی ترکیبش را تغییر بدهی.'
+ for(const id of Object.keys(levels))if(!allowed(id))delete levels[id]
+ if(!voice&&p.pref!=='silent'&&!best&&i!==4)reason=p.narrator==='f'&&(!p.pref||p.pref==='spoken')?'برای این تمرین هنوز صدای دلخواهت را نداریم. امشب با صدای محیط شروع کن.':'صدای بدون گفتار را امتحان کن. می‌توانی ترکیبش را تغییر بدهی.'
  const track=tracks.find(t=>t.id===voice)
- if(track?.kind==='story'&&!minutes)time=Math.max(time,Math.ceil(track.seconds/60))
+ if(track?.kind==='story'&&!minutes&&time>5)time=Math.max(time,Math.ceil(track.seconds/60))
  const display=voice&&voice!==base?track?.title:best&&voice?track?.title:lesson&&voice?track?.title:!voice&&p.pref!=='silent'?(p.pref==='music'?'موسیقی شب':scenes[scene][0]):title
  return {issue:i,scene,voice,levels,title:display||title,minutes:time,reason,pref:p.pref||'auto'}
 }

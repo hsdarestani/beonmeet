@@ -53,7 +53,7 @@ class Api(unittest.TestCase):
     self.assertEqual(app.test_client().get(r.json['path']).status_code,404)
     item={'key':'track-test','value':{'title':'آزمون','audio':r.json['path'],'kind':'story','credit':'test'},'mode':'publish'}
     self.assertEqual(self.post('admin/save',item).status_code,200)
-    self.assertEqual(app.test_client().get(r.json['path']).status_code,200)
+    with app.test_client().get(r.json['path']) as live:self.assertEqual(live.status_code,200)
     self.assertEqual(self.post('event',dict(visitor='1'*32,event='visit')).status_code,200)
     self.assertGreaterEqual(self.get('admin/metrics').json['events']['visit'],1)
 if __name__=='__main__':unittest.main()

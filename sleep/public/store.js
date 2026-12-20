@@ -44,14 +44,14 @@ if(old&&!read(guestKey)){
 }
 export let d=Object.assign(defaults(),read(guestKey,{})),me=null,conflict=null
 export const plus=()=> (me?me.plus:read('kh:plus',0))>Date.now()/1000
-export const journalKey=()=>'kh:j:'+(me?'u:'+me.name:'guest')
+export const journalKey=()=>'kh:j:'+(me?'u:'+me.scope:'guest')
 export const privateList=()=>read(journalKey(),[])
-export const resumeKey=()=>'kh:resume:'+(me?'u:'+me.name:'guest')
+export const resumeKey=()=>'kh:resume:'+(me?'u:'+me.scope:'guest')
 let dirty=false,inflight=false,timer,changes=0
 export function save(){
  if(!me)return write(guestKey,d)
  changes++;dirty=true
- write('kh:pending:'+me.name,{version:me.version,state:d})
+ write('kh:pending:'+me.scope,{version:me.version,state:d})
  clearTimeout(timer);timer=setTimeout(sync,550)
 }
 export async function sync(){
@@ -62,7 +62,7 @@ export async function sync(){
   const result=await api('sync',{state:d,version:account.version,name:account.name})
   if(account!==me)return
   me.version=result.version;dirty=rev!==changes
-  write('kh:pending:'+me.name,dirty?{version:me.version,state:d}:null)
+  write('kh:pending:'+me.scope,dirty?{version:me.version,state:d}:null)
   if(dirty)timer=setTimeout(sync,100)
  }catch(e){
   if(e.status===409&&account===me){conflict=await api('me').catch(()=>null);notice('اطلاعات تازه‌ای روی حساب هست. از بخش حساب نسخه را انتخاب کن.')}
@@ -71,7 +71,7 @@ export async function sync(){
 }
 export function attach(account){
  me=account;dirty=false;conflict=null
- const pending=read('kh:pending:'+account.name)
+ const pending=read('kh:pending:'+account.scope)
  d=Object.assign(defaults(),pending?.state||me.state)
  if(pending){if(me.version!==pending.version)conflict=account;else save()}
 }
@@ -79,13 +79,13 @@ export async function restore(){
  if(read('kh:account'))try{attach(await api('me'))}catch(e){if(e.status===401)write('kh:account',null);else notice('حالت مهمان فعال است. پس از اتصال حساب را باز کن.')}
 }
 export function resolve(local){
- if(!conflict||me.name!==conflict.name)return
+ if(!conflict||me.scope!==conflict.scope)return
  const latest=conflict;conflict=null;me=latest
  if(local)save()
- else{dirty=false;d=Object.assign(defaults(),latest.state);write('kh:pending:'+me.name,null)}
+ else{dirty=false;d=Object.assign(defaults(),latest.state);write('kh:pending:'+me.scope,null)}
 }
 export async function leave(password){
- let name=me.name
+ let name=me.scope
  if(!password){await sync();if(inflight||dirty||conflict)throw Error('پیش از خروج همگام‌سازی را کامل کن.')}
  await api(password?'erase':'logout',password?{password}:{})
  if(password){write(journalKey(),null);write(resumeKey(),null);write('kh:pending:'+name,null)}
@@ -101,7 +101,7 @@ export async function demo(activate,plan){
 }
 export function event(event,tool=''){
  const yes=read('kh:allow')
- if(!cfg.analytics||(!yes&&event!=='forget')||!navigator.onLine)return
+ if(!cfg.analytics||(!yes&&event!=='forget')||!navigator.onLine||event==='forget'&&!read('kh:vis'))return
  let visitor=read('kh:vis')||ids()
  write('kh:vis',event==='forget'?null:visitor)
  api('event',{visitor,event,tool}).catch(()=>{})

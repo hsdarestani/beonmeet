@@ -73,7 +73,7 @@ function home(){
  <div class="inset">
  <div class="shortcuts">${btn('rescue',I('moon-star',21)+'بیداری نیمه‌شب')+btn('mind',I('feather',20)+'خلوت ذهن')}</div>
  ${wantCheck?row('checkin','sun','صبح چطور بیدار شدی؟','ثبت یک دقیقه‌ای خواب'):''}
- ${last?.spent>4000&&!s?row('resume','history','ادامهٔ '+last.title,clock(last.spent/1000)+' پخش شده'):''}
+ ${(last?.spent>4000||last?.pos>4)&&!s?row('resume','history','ادامهٔ '+last.title,clock(last.pos||last.spent/1000)+' پخش شده'):''}
  ${!navigator.onLine?row('storage','download','آفلاین هستی','صداهای ذخیره‌شده را ببین'):''}
  <div class="onlyWide">${section('کارهای کوچک امشب')+row('routine','list-checks','روال شبانه',fa(d.routines[0].items.length)+' گام')+row('breathe','wind','یک دقیقه تنفس')+row('checkin','sun','ثبت خواب')}</div></div></section>
  <section class="inset situations">

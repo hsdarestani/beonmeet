@@ -93,10 +93,11 @@ def user():
     require(g.user,401)
     return g.user
 def identity(r):
-    return dict(name=r['name'],admin=bool(r['admin']),plus=r['plus'],version=r['updated'],state=json.loads(r['state']))
+    scope=one('select scope from scopes where owner=?',r['id'])[0]
+    return dict(scope=scope,name=r['name'],admin=bool(r['admin']),plus=r['plus'],version=r['updated'],state=json.loads(r['state']))
 @app.get('/api/health')
 def health():
-    return jsonify(ok=one("select max(version) v from schema_versions")["v"]==1)
+    return jsonify(ok=one("select max(version) v from schema_versions")["v"]>=1)
 @app.post('/api/join')
 @app.post('/api/login')
 def login():
@@ -107,6 +108,7 @@ def login():
     if request.path.endswith('/join'):
         try:
             query('insert into users(name,password) values (?,?)',name,generate_password_hash(pwd,method='scrypt:65536:8:2'))
+            query('insert into scopes values (last_insert_rowid(),?)',secrets.token_hex(16))
         except sqlite3.IntegrityError:abort(409)
     row=one('select * from users where name=?',name)
     if not request.path.endswith('/join'):
@@ -128,7 +130,8 @@ def me():return jsonify(identity(user()))
 def logout():
     if request.path.endswith('/erase'):
         r=user()
-        require(check_password_hash(r['password'],obj().get('password') or ''),403)
+        pwd=obj().get('password')
+        require(isinstance(pwd,str) and 12<=len(pwd)<=128 and check_password_hash(r['password'],pwd),403)
         query('delete from users where id=?',r['id'])
     query('delete from sessions where token=?',g.token)
     res=make_response(jsonify(ok=True))
@@ -142,6 +145,7 @@ def validate(v,lev=0):
     require(lev<9)
     if type(v)==dict:
         for k,x in v.items():
+            require(k not in ('__proto__','prototype','constructor'))
             require(re.fullmatch(r'[A-Za-z0-9_-]{1,60}',k) and not PRIVATE.search(k))
             validate(x,lev+1)
     elif type(v)==list:
@@ -205,6 +209,7 @@ def admin_save():
     if key.startswith('track-') and not clean.get('hidden'):
         require(clean.get('title') and clean.get('kind') in ['relax','night','mind','scan','breath','story','bed'])
         require(clean.get('audio') or clean.get('text'))
+        if clean['kind']=='bed':require(clean.get('audio'))
     for field in ['audio','art']:
         path=clean.get(field)
         if not path:continue
@@ -252,7 +257,7 @@ def upload():
         path=Path(tmp)/'input'
         f.save(path)
         typ='mp3' if audio else 'image2pipe'
-        flags=['-map','0:a:0','-vn','-t','4000','-c:a','libmp3lame','-b:a','112k'] if audio else ['-frames:v','1','-vf',r'scale=min(1440\,iw):-2','-c:v','libwebp']
+        flags=['-map','0:a:0','-vn','-c:a','libmp3lame','-b:a','112k'] if audio else ['-frames:v','1','-vf',r'scale=min(1440\,iw):-2','-c:v','libwebp']
         cmd=['ffmpeg','-nostdin','-v','error','-protocol_whitelist','file','-f',typ,'-i',str(path),'-map_metadata','-1',*flags,str(Path(tmp)/name)]
         try:
             subprocess.run(cmd,check=True,timeout=100,stderr=subprocess.DEVNULL)

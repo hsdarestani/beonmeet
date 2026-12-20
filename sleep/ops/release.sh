@@ -49,6 +49,10 @@ test -s "$new/public/index.html"
 test -s "$new/public/catalog.json"
 test -f "$new/api/server.py"
 test "$(find public/sound -name '*.mp3' | wc -l)" = 48
+# Keep chapter-one URLs working for tabs opened before the service worker refresh.
+for f in public/sound/book[0-9].mp3; do
+  if [ -f "$f" ]; then name=$(basename "$f"); ln -s "$name" "public/sound/t${name#book}"; fi
+done
 command -v ffprobe ffmpeg
 nginx -t
 test ! -e "$snap"

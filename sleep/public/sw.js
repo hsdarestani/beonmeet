@@ -8,6 +8,13 @@ self.addEventListener('install',e=>e.waitUntil((async()=>{
 })()))
 self.addEventListener('activate',e=>e.waitUntil((async()=>{
  for(const key of await caches.keys())if((key.startsWith('kh-shell-')||key.startsWith('khaab-shell-'))&&key!==VERSION)await caches.delete(key)
+ const audioCache=await caches.open(AUDIO)
+ const index=await (await caches.open(VERSION)).match('/catalog.json')
+ const current=new Set((await index.json()).map(t=>t.audio))
+ for(const request of await audioCache.keys()){
+   const path=new URL(request.url).pathname
+   if(path.startsWith('/sound/')&&!current.has(path))await audioCache.delete(request)
+ }
  await self.clients.claim()
 })()))
 self.addEventListener('fetch',e=>{

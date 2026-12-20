@@ -22,4 +22,10 @@ CREATE TABLE IF NOT EXISTS counters(
 );
 CREATE TABLE IF NOT EXISTS schema_versions(version INTEGER PRIMARY KEY, applied TEXT);
 INSERT OR IGNORE INTO schema_versions VALUES(1,datetime('now'));
+CREATE TABLE IF NOT EXISTS scopes(
+ owner INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ scope TEXT UNIQUE NOT NULL
+);
+INSERT OR IGNORE INTO scopes SELECT id,lower(hex(randomblob(16))) FROM users;
+INSERT OR IGNORE INTO schema_versions VALUES(2,datetime('now'));
 COMMIT;

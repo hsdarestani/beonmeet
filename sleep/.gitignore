@@ -1,0 +1,11 @@
+__pycache__/
+.local/
+.voice/
+vendor/
+studio/sources/
+public/sound/
+public/catalog.json
+public/bold.woff2
+qa-shots/
+*.sqlite*
+*.onnx*

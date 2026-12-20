@@ -32,6 +32,8 @@ with sync_playwright() as pw:
  def shot(name):
   p.evaluate("document.fonts.ready")
   p.wait_for_timeout(120)
+  if p.locator('#toast:visible').count():
+   p.locator('#toast').wait_for(state='hidden',timeout=6500)
   p.screenshot(path=str(OUT/(name+'.png')))
  def local(key='kh:guest'):return p.evaluate('k=>JSON.parse(localStorage.getItem(k))',key)
  def wait(s):
@@ -52,6 +54,11 @@ with sync_playwright() as pw:
   if path=='/':p.wait_for_selector('.welcome,.main')
  goto()
  assert p.locator('.welcome').count()
+ for w in widths:
+  p.set_viewport_size(dict(width=w,height=844))
+  layout('onboarding',w)
+  if w in (320,768,1440):shot(str(w)+'-welcome')
+ p.set_viewport_size(dict(width=390,height=844))
  shot('01-welcome')
  for n,answers in enumerate([['goal:0'],['issue:0'],['latency:1','awaken:0','noise:0','race:1'],['shift:0'],['pref:spoken','narrator:m']]):
   for ans in answers:click('answer:'+ans)
@@ -65,6 +72,18 @@ with sync_playwright() as pw:
  wait("document.querySelector('#seek')?.valueAsNumber>.1")
  assert local()['profile']['issue']==0 and local()['profile']['wake']=='07:30'
  shot('04-player')
+ # Switch tabs, then exercise the media interruption event independently of the UI.
+ at=p.evaluate("document.querySelector('#seek').valueAsNumber")
+ other=p.context.new_page()
+ other.bring_to_front();other.wait_for_timeout(1450)
+ p.bring_to_front();other.close()
+ wait("document.querySelector('#seek').valueAsNumber>"+str(at+.25))
+ p.evaluate("async()=>{let s=(await import('/audio.js')).state;s.lines[s.voice].el.pause()}")
+ wait("document.querySelector('[data-a=toggle]').getAttribute('aria-label')==='پخش'")
+ assert p.evaluate("async()=>Object.values((await import('/audio.js')).state.lines).every(l=>l.el.paused)")
+ click('toggle')
+ wait("document.querySelector('#seek').valueAsNumber>"+str(at+1))
+ print('Chrome tab switch, interruption pause and resumption passed',flush=True)
  click('toggle')
  assert sel('toggle').get_attribute('aria-label')=='پخش'
  click('toggle');click('mixer');click('layer:b2')
@@ -105,7 +124,7 @@ with sync_playwright() as pw:
  click('tab:home');click('resume');wait("document.querySelector('#seek')?.valueAsNumber>14");finish()
  click('tab:listen');click('cat:bed');shot('14-scenes');click('scene:2')
  wait("document.querySelector('#remaining')?.value>250")
- click('getAudio:current');wait("document.querySelector('#toast').innerText.includes('برای آفلاین')")
+ click('getAudio:current');wait("async()=>{const c=await caches.open('kh-audio-v3');return !!(await c.match('/sound/b1.mp3')) && !!(await c.match('/sound/b5.mp3'))}")
  finish()
  click('cat:fav');click('mix:0');finish()
  click('cat:story');click('track:t2');shot('15-offer');click('checkout:0');shot('16-simulated');click('activate')
@@ -154,7 +173,11 @@ with sync_playwright() as pw:
    click(page);layout(page,w);click('close')
   click('tab:diary');click('checkin');layout('form',w);click('close')
   click('tab:home');click('rescue');layout('rescue',w);finish()
-  if w==1440:shot('24-desktop')
+  if w==1440:
+   shot('24-desktop')
+   click('tab:listen');click('cat:story');shot('26-desktop-library')
+   click('track:t0');click('playTrack:t0');shot('27-desktop-player');finish()
+   click('tab:home')
  print('9 viewports passed',flush=True)
  p.set_viewport_size(dict(width=390,height=844))
  if not os.getenv('NO_ACCOUNT'):
