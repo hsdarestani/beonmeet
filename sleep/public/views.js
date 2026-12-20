@@ -45,7 +45,8 @@ export function onboarding(){
  ${!j?btn('rescue',I('moon-star',18)+'نیمه‌شب بیدار شدم','quickRescue'):btn('omit','رد کردن این مرحله','subtle centered')}
  ${!j?btn('account','قبلاً حساب ساختم','subtle centered'):''}`:`<span class="kicker">${I('sparkles',18)}پیشنهاد مخصوص تو</span><h1>${E(r.title)}</h1>
  <p>${p.goal!=null?'گفتی «'+labels[p.goal]+'». ':''}${E(r.reason)}</p><p>${E(details(r))}</p>
- ${primary('first','شروع اولین جلسه','play')}${btn('done','رفتن به امشب','subtle centered')}<small>این پیشنهاد تشخیص پزشکی نیست. پاسخ‌ها در نمایه قابل تغییرند.</small>`}
+ ${p.issue!=null||p.pref||p.shift!=null?`<div class="summary"><span>نمایهٔ امشب تو</span><p>${[issues[p.issue]?.[0],p.shift?'شیفت متغیر':p.bed&&p.wake?fa(p.bed)+' تا '+fa(p.wake):'',({spoken:'با روایت',music:'موسیقی',nature:'صدای طبیعت',silent:'سکوت'})[p.pref]].filter(Boolean).map(E).join(' · ')||'قابل تغییر در تنظیمات'}</p></div>`:''}
+ ${primary('first',d.onboarded?'شروع جلسه':'شروع اولین جلسه','play')}${btn('done','رفتن به امشب','subtle centered')}<small>این پیشنهاد تشخیص پزشکی نیست. پاسخ‌ها در نمایه قابل تغییرند.</small>`}
  </div></div></main>`
 }
 export function details(r){
@@ -85,7 +86,7 @@ function home(){
 }
 export const cover=(a,c='')=>`<img class="cover ${c}" src="${E(art(a))}" alt="" loading="lazy">`
 export const trackRow=t=>`<div class="trackrow">${btn('track:'+t.id,cover(t.art,t.kind==='story'?'storyCover':'')+`<span class="grow">${E(t.title)} ${lock(t.pro)}<small>${E(categories[t.category]||kinds[t.kind])} · ${t.audio?'<bdi>'+clock(t.seconds)+'</bdi>':'فقط متن'}${ui.down.includes(t.id)?' · ذخیره شده':''}</small></span>`,'grow')+fav(t.id)}</div>`
-const mixRows=()=>d.mixes.map((m,i)=>`<div class="inline">${row('mix:'+i,'sliders-horizontal',m.name,Object.keys(m.levels).map(k=>track(k)?.title).join('، '),I('play',18))+icon('delmix:'+i,'trash-2','پاک کردن ترکیب')}</div>`).join('')
+const mixRows=()=>d.mixes.map((m,i)=>`<div class="inline">${row('mix:'+i,'sliders-horizontal',m.name,[get(m.voice)?.title,...Object.keys(m.levels).map(k=>track(k)?.title),m.minutes&&fa(m.minutes)+' دقیقه'].filter(Boolean).join(' · '),I('play',18))+icon('delmix:'+i,'trash-2','پاک کردن ترکیب')}</div>`).join('')
 const landscapes=()=>`<div class="landscapes">${scenes.map(([title,a,o],i)=>`<div class="scene">${btn('scene:'+i,cover(a)+`<strong>${title}</strong><i>${I('play',16)}</i>`)+fav('scene'+i)}</div>`).join('')}</div>`
 export function favorites(){
  const list=d.fav.map(id=>get(id)?trackRow(get(id)):id.startsWith('scene')?row('scene:'+id.slice(5),'heart',scenes[+id.slice(5)][0],'',I('play')):'').join('')+mixRows()
@@ -96,7 +97,7 @@ function listen(){
  const list=tracks.filter(t=>cat.startsWith('@')?t.category===cat.slice(1):t.kind===cat).sort((a,b)=>a.pro-b.pro||a.id.localeCompare(b.id))
  const cats={story:'داستان',bed:'فضای صوتی',relax:'آرام‌سازی',scan:'مرور بدن',breath:'تنفس',night:'نیمه‌شب',mind:'رهایی فکر',fav:'دلخواه‌ها',...Object.fromEntries(Object.entries(categories).map(([id,t])=>['@'+id,t]))}
  return `<div class="inset">${top('شنیدنی‌ها')}<div class="rail">${Object.entries(cats).map(([k,t])=>chip('cat:'+k,E(t),k===cat)).join('')}</div>
- ${cat==='fav'?favorites():cat==='bed'?section('فضای خودت را بساز',btn('mixer',I('sliders-horizontal',18)+'ترکیب تازه','link'))+landscapes()+section('ترکیب‌های من')+(mixRows()||'<p>برای شروع، یکی از فضاها را پخش و صدایش را تنظیم کن.</p>'):`
+ ${cat==='fav'?favorites():cat==='bed'?section('فضای خودت را بساز',btn('mixer',I('sliders-horizontal',18)+'ترکیب تازه','link'))+landscapes()+section('جلسه‌های من')+(mixRows()||'<p>برای شروع، یکی از فضاها را پخش و صدایش را تنظیم کن.</p>'):`
  ${cat==='story'?`<div class="feature"><img src="/art/0.webp" alt=""><div><small>${I('book-open',17)} قصه‌های ایران</small><h2>${E(list[0]?.title||'داستان‌های شب')}</h2>${list.length?btn('track:'+list[0].id,I('play',18)+'شنیدن قصه','light'):''}</div></div>`:''}
  ${section(E(cats[cat]),btn('storage',I('download',16)+'دانلودها','link'))}<div class="tracklist">${list.map(trackRow).join('')||'<p>هنوز اثری منتشر نشده.</p>'}</div>`}</div>`
 }
@@ -115,7 +116,7 @@ export function lesson(i){
  ${i>j?'<p>بعد از ثبت صبح شب قبل، این گام باز می‌شود.</p>':i===j&&d.started?primary('checkin','ثبت بازخورد صبح'):`<div class="wash"><b>${E(r.title)}</b><p>${E(r.reason)}</p>${primary('practice:'+i,i<j?'مرور تمرین':'شروع تمرین','play')}</div>`}`
 }
 function diary(){
- const {rows,avg,quality,spread,info}=stats(d,ui.days),advanced=plus()
+ const {rows,avg,quality,spread,info,trend}=stats(d,ui.days),advanced=plus()
  return `<div class="inset">${top('دفتر خواب')}<div class="head date"><span>${jalali()}</span>${primary('checkin',d.logs[day()]?'ویرایش امروز':'ثبت خواب','plus')}</div>
  <div class="inline">${chip('days:7','هفت روز',ui.days===7)+chip('days:30','سی روز '+lock(true),ui.days===30)}</div>
  ${!rows.length?`<div class="empty">${I('chart-no-axes-column',48)}<h2>صبح‌ها از همین‌جا شروع کن</h2><p>با اولین ثبت، نمودار خوابت شکل می‌گیرد. ساعت‌ها تخمینی‌اند و خودت واردشان می‌کنی.</p></div>`:`
@@ -123,6 +124,7 @@ function diary(){
  ${chart('minutes',12*60)}<p>کیفیت از نگاه تو · ${fa(quality.toFixed(1))} از ۵</p>${chart('q',5)}
  <small>فقط شب‌های ثبت‌شده در میانگین حساب شده‌اند. ستون خالی یعنی ثبت نشده.</small></div>
  ${advanced?`<h2>از شب‌هات چه می‌دونی؟</h2>
+ ${trend.length?'<div class="summary"><span>میانگین ثبت‌ها</span>'+trend.map(x=>'<div class="head"><div>'+x.label+' <small>· '+fa(x.n)+' شب</small></div><b>'+x.value+'</b></div>').join('')+'</div>':''}
  <p>${spread==null?'برای بررسی نظم خواب، ساعت خواب دست‌کم سه شب را وارد کن.':'میانگین جابه‌جایی زمان خواب بین ثبت‌ها '+fa(spread)+' دقیقه بود.'}</p>${info.map(x=>'<p>'+E(x)+'</p>').join('')||'<p>بعد از دو بازخورد برای یک روش، اینجا نتیجه‌اش را می‌بینی.</p>'}`:row('offer','chart-no-axes-column','گزارش شخصی و نظم خواب','مقایسه عادت‌ها و جلسه‌های مفید',lock(true))}
  ${section('شب‌های ثبت‌شده')}${rows.reverse().map(([k,r])=>row('checkin:'+k,'moon',jalali(k),fa(Math.floor(r.minutes/60))+' ساعت و '+fa(r.minutes%60)+' دقیقه · کیفیت '+fa(r.q)+' از ۵',I('pencil',17))).join('')}`}
  ${row('tab:journey','route','مسیر سی شب',fa(activeNight())+' شب کامل شده')}</div>`
@@ -134,13 +136,13 @@ function chart(key,max){
  }).join('')}</div>`
 }
 export function checkin(k=day()){
- const a=d.logs[k]||{},recent=d.sessions.findLast(s=>day(0,s.start)<=k&&day(-1,s.start)>=k)
+ const a=d.logs[k]||{},recent=d.sessions.findLast(s=>day(0,s.start)<=k&&day(-1,s.start)>=k&&((s.duration||0)>=4||s.complete))
  const select=(title,id,list,val)=>`<label class="field">${title}<select id="${id}" required><option value="">انتخاب کن</option>${list.map(([n,v])=>`<option value="${n}" ${val===n?'selected':''}>${v}</option>`).join('')}</select></label>`
  const rating=(title,key)=>`<fieldset><legend>${title}</legend><div class="scale">${[1,2,3,4,5].map((n,i)=>`<label><input required type="radio" name="${key}" value="${n}" ${a[key]===n?'checked':''}><span>${['خیلی کم','کم','متوسط','خوب','عالی'][i]}</span></label>`).join('')}</div></fieldset>`
  return `<form id="morning"><p>${jalali(k)} · برآورد خودت کافی است.</p>${d.started&&morning()?'<p>'+E(lessons[d.started.i].question)+'</p>':''}
- <div class="pair">${field('ساعت خوابیدن','bed','time',a.bed||d.profile.bed||'23:00','required')+field('بیدار شدن','wake','time',a.wake||d.profile.wake||'07:00','required')}
+ <div class="pair">${field('کی خوابت برد؟','bed','time',a.bed||d.profile.bed||'23:00','required')+field('بیدار شدن','wake','time',a.wake||d.profile.wake||'07:00','required')}
  ${field('تا خواب چند دقیقه؟','onset','number',a.onset??'','min="0" max="720" inputmode="numeric" placeholder="حدودی" required')+field('چند بار بیدار شدی؟','wakes','number',a.wakes??'','required min="0" max="99" inputmode="numeric"')}</div>
- ${field('جمع دقایق بیداری در طول شب','awake','number',a.awake??0,'min="0" max="1439" required inputmode="numeric"')}
+ ${field('جمع دقایق بیداری بعد از خوابیدن','awake','number',a.awake??0,'min="0" max="1439" required inputmode="numeric"')}
  <small id="estimate"></small>
  ${rating('کیفیت خوابت چطور بود؟','q')+rating('با چه انرژی بیدار شدی؟','energy')}
  ${recent?select('«'+E(recent.kind)+'» بهت کمک کرد؟','help',[[1,'آره'],[0,'مطمئن نیستم'],[-1,'نه']],recent.help).replace('required','data-at="'+recent.start+'"'):''}

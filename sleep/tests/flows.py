@@ -89,8 +89,12 @@ with sync_playwright() as pw:
  click('toggle');click('mixer');click('layer:b2')
  assert p.locator('[data-level=b2]').count()==1
  shot('05-mixer')
- click('mixName');p.fill('#name','اتاق بارانی');click('saveMix')
+ p.locator('[data-level=narration]').focus();p.keyboard.press('ArrowLeft')
+ click('mixName');shot('05-save-session');p.fill('#name','اتاق بارانی');click('saveMix')
  assert len(local()['mixes'])==1
+ saved=local()['mixes'][0]
+ assert saved['voice']=='m1' and saved['levels']['b2']==38 and saved['narration']==94
+ assert saved['fade']==25 and saved['minutes']>0
  click('timer');p.fill('#mins','1');p.fill('#fade','4');shot('06-timer');click('setTime')
  assert p.locator('#left').inner_text().startswith(('۰:','۱:'))
  p.evaluate("""async()=>{const {state:s}=await import('/audio.js')
@@ -126,7 +130,10 @@ with sync_playwright() as pw:
  wait("document.querySelector('#remaining')?.value>250")
  click('getAudio:current');wait("async()=>{const c=await caches.open('kh-audio-v3');return !!(await c.match('/sound/b1.mp3')) && !!(await c.match('/sound/b5.mp3'))}")
  finish()
- click('cat:fav');click('mix:0');finish()
+ click('cat:fav');shot('14-saved');click('mix:0')
+ wait("async()=>{const s=(await import('/audio.js')).state;return s.voice==='m1'&&s.narration===94&&s.levels.b2===38&&s.lines.m1.el.currentTime>.1}")
+ finish()
+ print('Saved session replayed narration, custom volume and ambience together',flush=True)
  click('cat:story');click('track:t2');shot('15-offer');click('checkout:0');shot('16-simulated');click('activate')
  assert local('kh:plus')>int(time.time())
  click('track:t2');click('close')
@@ -146,6 +153,7 @@ with sync_playwright() as pw:
  assert list(local()['logs'].values())[-1]['minutes']==450
  assert len(local()['nights'])==1
  click('days:30');shot('21-report')
+ assert not p.locator('.summary').count()
  click('settings');shot('22-settings');click('offer');click('cancelPlan');click('confirm:cancelPlan')
  assert not local('kh:plus')
  print('Program, morning advancement, diary duration, report, cancellation passed',flush=True)

@@ -44,13 +44,17 @@ export function seek(n){
  const s=state,a=s?.lines[s.voice]?.el
  if(a&&isFinite(a.duration)){a.currentTime=Math.max(0,Math.min(n,a.duration-.15));snapshot()}
 }
+export function preset(s=state){
+ return {voice:s.voice,scene:s.scene,levels:{...s.levels},issue:s.issue??7,pref:s.pref,
+  minutes:Math.ceil(s.limit/60000),master:s.master,narration:s.narration,fade:s.fade}
+}
 export function snapshot(){
  const s=state
  if(!s)return
  s.item.duration=Math.floor(elapsed()/1000)
  s.item.levels={...s.levels}
  s.item.sounds=Object.keys(s.levels).map(id=>track(id)?.title).join(' و ').slice(0,96)
- write(resumeKey(),{rescue:!!s.rescue,issue:s.issue,scene:s.scene,title:s.title,minutes:s.minutes,voice:s.voice,levels:s.levels,pos:position(),spent:elapsed(),pref:s.pref,night:s.night})
+ write(resumeKey(),{...preset(s),rescue:!!s.rescue,title:s.title,minutes:s.minutes,pos:position(),spent:elapsed(),night:s.night})
  save()
 }
 function adjust(s){
@@ -129,7 +133,7 @@ export function start(opts){
  const item={start:Date.now(),issue:issue??7,levels,minutes,voice,scene,kind:kinds[kind],pref,narrator:track(voice)?.voice||'',complete:false,duration:0}
  d.sessions.push(item)
  d.sessions=d.sessions.slice(-1000)
- const s=state={...opts,scene,voice,levels,kind,item,minutes,spent:opts.spent||0,lines:{},limit:minutes*60000,master:d.volume??65,narration:95,fade:opts.rescue?50:25,playing:false,last:Date.now()}
+ const s=state={...opts,scene,voice,levels,kind,item,minutes,spent:opts.spent||0,lines:{},limit:minutes*60000,master:opts.master??d.volume??65,narration:opts.narration??95,fade:opts.rescue?50:(opts.fade??25),playing:false,last:Date.now()}
  for(const id of Object.keys(s.levels))line(s,id,true)
  if(voice)bindVoice(s)
  clearInterval(tickId);tickId=setInterval(tick,250)
@@ -175,7 +179,9 @@ export async function download(id){
  if(!t?.audio||!('caches' in window))throw Error('ذخیرهٔ آفلاین در این مرورگر در دسترس نیست.')
  const c=await caches.open(cache),res=await fetch(t.audio+"?download=1",{cache:"no-store"})
  if(!res.ok||res.status===206)throw Error('دریافت صدا کامل نشد.')
- await c.put(t.audio,res)
+ const data=await res.blob()
+ if(!data.size||t.bytes&&data.size!==t.bytes)throw Error('فایل کامل دریافت نشد. دوباره امتحان کن.')
+ await c.put(t.audio,new Response(data,{headers:{'Content-Type':'audio/mpeg','Content-Length':String(data.size)}}))
 }
 addEventListener('pagehide',snapshot)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)snapshot();else tick()})

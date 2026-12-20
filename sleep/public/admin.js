@@ -39,7 +39,7 @@ function edit(){
  if(page==='track'){
   const categories={'':'بدون دسته'}
   Object.keys(all).filter(k=>k.startsWith('category-')).forEach(k=>categories[k.slice(9)]=all[k].title)
-  html+=sel('kind','نوع',kinds,v.kind)+sel('category','دسته',categories,v.category)+sel('voice','راوی',{'':'بدون ترجیح',m:'مرد',f:'زن'},v.voice)
+  html+=sel('kind','نوع',Object.fromEntries(Object.entries(kinds).filter(([id])=>id!=='silent')),v.kind)+sel('category','دسته',categories,v.category)+sel('voice','راوی',{'':'بدون ترجیح',m:'مرد',f:'زن'},v.voice)
   html+=check('pro','فقط ویژه',v.pro)+check('hidden','پنهان از فهرست',v.hidden)
   for(const [k,l,accept] of [['audio','فایل صوتی','audio/mpeg'],['art','تصویر جلد','image/jpeg,image/png,image/webp']]){
     html+=`<label class="field">${l} · حداکثر ۶۴ مگابایت<input type="file" data-upload="${k}" accept="${accept}"></label>

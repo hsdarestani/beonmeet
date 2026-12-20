@@ -47,8 +47,10 @@ addEventListener('popstate',e=>{
 })
 function begin(o){
  if(o.voice&&!get(o.voice)?.audio)return notice('این روایت فعلاً در دسترس نیست.')
- if(o.voice&&get(o.voice)?.pro&&!plus())return offer()
- if(!navigator.onLine&&[o.voice,...Object.keys(o.levels)].some(id=>id&&!ui.down.includes(id))){
+ const layers=Object.keys(o.levels||{})
+ if(layers.some(id=>!track(id)?.audio))return notice('یکی از صداهای این ترکیب فعلاً در دسترس نیست.')
+ if(!o.rescue&&!plus()&&(get(o.voice)?.pro||layers.some(id=>track(id)?.pro)))return offer()
+ if(!navigator.onLine&&[o.voice,...layers].some(id=>id&&!ui.down.includes(id))){
   if(o.rescue||o.voice?.startsWith('breathe')){o={...o,levels:{},voice:''};notice('راهنما بدون صدا ادامه دارد.')}
   else{notice('صدا را قبلاً دانلود نکردی. تنفس بی‌صدا همیشه در دسترس است.');return modal('storage')}
  }
@@ -81,7 +83,7 @@ document.addEventListener('kh:finish',({detail:{s,done}})=>{
 })
 function setup(first=false){
  d.profile={...ui.p};d.onboarded=true;ui.edit=false;ui.step=0;ui.issue=null;save();event('onboard')
- if(first)begin(rec());else tab('home')
+ if(first){const o=rec();o.issue===3?rescue():begin(o)}else tab('home')
 }
 function offer(){event('offer');modal('offer')}
 function downloadFile(name,data,type='application/json'){
@@ -103,19 +105,20 @@ async function downloads(){
 }
 async function getAudio(a){
  if(loading)return
- let ids=a==='current'?Object.keys(A.state.levels):[a]
+ let ids=a==='current'?[A.state.voice,...Object.keys(A.state.levels)].filter(Boolean):[a]
  if(!cfg.downloads)return notice('دانلود فعلاً غیرفعال است.')
  if(!ids.length)return notice('صدایی در این ترکیب نیست.')
  if(!window.caches)return notice('دانلود در این مرورگر در دسترس نیست.')
  const c=await caches.open(A.cache),remove=ids.every(id=>ui.down.includes(id))
  if(!remove&&!plus()&&new Set(ui.down.concat(ids)).size>3)return notice('سه دانلود رایگان داری. ابتدا یکی را از مدیریت دانلودها بردار.')
+ if(a==='current'&&remove)return notice('همهٔ صداهای این جلسه روی دستگاهت هستند.')
  loading=true
  try{
   notice(remove?'در حال حذف…':'در حال دریافت صدا…')
   for(const id of ids){
     if(!track(id)?.audio)continue
     if(remove)await c.delete(track(id).audio)
-    else await A.download(id)
+    else if(!ui.down.includes(id))await A.download(id)
   }
   await downloads();render();notice(remove?'دانلود پاک شد.':'برای آفلاین ذخیره شد.')
  }finally{loading=false}
@@ -133,8 +136,11 @@ function record(f){
  const k=val('date'),len=estimate(),help=$('#help')
  if(len<=0||k>day()||!k)return notice('زمان و تاریخ را بررسی کن.')
  const form=new FormData(f)
- d.logs[k]={bed:val('bed'),wake:val('wake'),awake:+val('awake'),minutes:len,onset:+val('onset'),wakes:+val('wakes'),q:+form.get('q'),energy:+form.get('energy'),coffee:val('coffee')===''?null:!!+val('coffee'),exercise:checked('exercise')}
- if(help&&help.value!=='')rate(d.sessions.find(s=>s.start===+help.dataset.at),+help.value)
+ d.logs[k]={recorded:Date.now(),bed:val('bed'),wake:val('wake'),awake:+val('awake'),minutes:len,onset:+val('onset'),wakes:+val('wakes'),q:+form.get('q'),energy:+form.get('energy'),coffee:val('coffee')===''?null:!!+val('coffee'),exercise:checked('exercise')}
+ if(help&&help.value!==''){
+  const recent=d.sessions.find(s=>s.start===+help.dataset.at)
+  if(recent&&recent.help!==+help.value)rate(recent,+help.value)
+ }
  if(d.started&&morning()&&k>=day(0,d.started.at)&&d.started.i===d.nights.length&&!d.nights.some(n=>n.day===k)){
    d.nights.push({i:d.started.i,day:k,energy:d.logs[k].energy});delete d.started
  }
@@ -200,12 +206,12 @@ async function handle(action){
  case 'seek':return A.seek(A.position()+Number(a))
  case 'layer':if(!track(a)?.audio)return notice('صدا در دسترس نیست.');if(track(a).pro&&!plus()&&!s.rescue)return notice('این لایه برای اعضای پلاس است.');return A.add(a)
  case 'mixer':if(!s)begin({title:'ترکیب من',minutes:20,levels:{b0:40},voice:''});if(!A.state)return;return modal('mixer')
- case 'mixName':if(!Object.keys(s.levels).length)return notice('اول یک صدا انتخاب کن.');if(!plus()&&d.mixes.length)return notice('یک ترکیب رایگان ذخیره کردی. برای ترکیب بیشتر بعد از جلسه، بخش پلاس را ببین.');return modal('mixName')
+ case 'mixName':if(!plus()&&d.mixes.length)return notice('یک جلسهٔ رایگان ذخیره کردی. برای ذخیرهٔ بیشتر بعد از جلسه، بخش پلاس را ببین.');return modal('mixName')
  case 'saveMix':{
   const name=val('name').trim();if(!name)return notice('یک نام انتخاب کن.')
-  d.mixes.push({name,levels:{...s.levels}});save();notice('در شنیدنی‌ها ذخیره شد.');return close()
+  d.mixes.push({name,...A.preset()});save();notice('جلسه در دلخواه‌ها ذخیره شد.');return close()
  }
- case 'mix':return begin({title:d.mixes[a].name,minutes:20,levels:d.mixes[a].levels})
+ case 'mix':{const m=d.mixes[a];return begin({minutes:20,...m,title:m.name})}
  case 'scene':return begin({title:scenes[a][0],scene:+a,minutes:ui.mins||20,levels:scenes[a][2]})
  case 'setTime':case 'minutes':{
   const n=+(a||val('mins'))
@@ -280,8 +286,9 @@ async function handle(action){
   if(a==='erase'||a==='wipe'){
    if(s)A.finish()
    if(a==='erase'){if(!val('confirmPass'))return notice('رمز حساب لازم است.');await leave(val('confirmPass'))}
-   else resetGuest()
-   event('forget');return location.reload()
+   else {await event('forget');resetGuest()}
+   if(a==='erase')await event('forget')
+   write('kh:allow',null);return location.reload()
   }
   save();return close()
  }

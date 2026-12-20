@@ -28,3 +28,18 @@ assert.equal(stats(d,7).spread,20)
 assert.equal(stats(d,7).info.length,1)
 assert.ok(!JSON.stringify(migrate({note:'PRIVATE'})).includes('PRIVATE'))
 console.log('Rules, cold start, time, shift, ratings, silence, estimates across midnight, migration and all lesson links passed.')
+
+const history=defaults()
+for(let i=0;i<3;i++){
+ history.logs[day(i)]={onset:15+i*5,energy:i+1,wakes:i,q:4,minutes:400}
+ history.logs[day(i+7)]={q:3,minutes:350}
+ history.sessions.push({issue:1,start:base.now-i*86400000,duration:20})
+}
+assert.deepEqual(stats(history,7).trend.map(x=>x.n),[3,3,3])
+assert.equal(stats(history,7).trend[0].value,'۲۰ دقیقه')
+assert.ok(stats(history,7).info[0].includes('۳.۰'))
+assert.ok(recommend(history,{...base,issue:1}).reason.includes('۳ روز'))
+history.resetAt=base.now
+assert.ok(!recommend(history,{...base,issue:1}).reason.includes('۳ روز'))
+assert.deepEqual(stats(defaults(),7).trend,[])
+console.log('Report thresholds, comparison periods, contextual history and personalization reset passed.')

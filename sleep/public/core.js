@@ -36,7 +36,7 @@ export function migrate(v){
 export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,tracks=[]}={}){
  const p=d.profile,h=new Date(now).getHours()
  const recent=d.sessions.filter(s=>s.start>(d.resetAt||0)&&s.start>now-30*86400000)
- const logs=Object.entries(d.logs).filter(([k])=>k>=day(6,now)&&k<=day(0,now)&&k>=day(0,d.resetAt||0)).map(([,v])=>v)
+ const logs=Object.entries(d.logs).filter(([k,v])=>k>=day(6,now)&&k<=day(0,now)&&(!d.resetAt||k>day(0,d.resetAt)||v?.recorded>d.resetAt)).map(([,v])=>v)
  const awake=logs.filter(l=>l.wakes>=2).length
  const last=recent.at(-1)
  const night=h>=1&&h<5&&!p.shift
@@ -60,7 +60,7 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  if(best&&i!==3&&(!lesson||best.voice===lesson.action)){
    voice=best.voice;scene=best.scene??sc;levels={...best.levels}
    reason='قبلاً این ترکیب را برای همین حال مفید دانستی.'
-   if(!minutes&&best.complete&&best.minutes&&!short)time=best.minutes
+   if(!minutes&&time!==5&&best.complete&&best.minutes&&!short)time=Math.round(best.minutes)
  }else if(last?.issue===i&&last?.help===-1&&i!==3){
    scene=(sc+2)%8;voice=lesson?lesson.action:i===0?'m0':i===4?'':'g1'
    reason='دفعهٔ قبل این تمرین کمکت نکرد. این بار یک راه دیگر را امتحان کن.'
@@ -75,6 +75,9 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  if(p.pref==='nature')delete levels.b7
  for(const id of Object.keys(levels))if(!allowed(id))delete levels[id]
  if(!voice&&p.pref!=='silent'&&!best&&i!==4)reason=p.narrator==='f'&&(!p.pref||p.pref==='spoken')?'برای این تمرین هنوز صدای دلخواهت را نداریم. امشب با صدای محیط شروع کن.':'صدای بدون گفتار را امتحان کن. می‌توانی ترکیبش را تغییر بدهی.'
+ const same=recent.filter(s=>s.issue===i&&(s.duration>=4||s.complete)&&day(0,s.start)>=day(6,now))
+ const nights=new Set(same.map(s=>day(0,s.start))).size
+ if(nights>=3&&!lesson&&!best&&i!==3&&p.pref!=='silent')reason='در هفت روز گذشته، در '+fa(nights)+' روز این حالت را انتخاب کردی. '+reason
  const track=tracks.find(t=>t.id===voice)
  if(track?.kind==='story'&&!minutes&&time>5)time=Math.max(time,Math.ceil(track.seconds/60))
  const display=voice&&voice!==base?track?.title:best&&voice?track?.title:lesson&&voice?track?.title:!voice&&p.pref!=='silent'?(p.pref==='music'?'موسیقی شب':scenes[scene][0]):title
@@ -99,5 +102,14 @@ export function stats(d,n){
   const list=Object.entries(groups).filter(([,v])=>v.length>=2).sort((a,b)=>b[1].length-a[1].length)
   if(list.length){let [k,v]=list[0];info.push(`از ${fa(v.length)} نوبت «${k}» که ارزیابی کردی، ${fa(v.filter(x=>x===1).length)} بار برات مفید بود.`)}
  }
- return {rows,avg:avg(good.map(r=>r.minutes)),quality:avg(good.map(r=>r.q)),spread,info}
+ const values=k=>good.map(r=>r[k]).filter(Number.isFinite)
+ const sample=k=>{const a=values(k);return a.length>=3?{avg:avg(a),n:a.length}:null}
+ const trend=[]
+ for(const [k,l] of [['onset','تا خواب'],['wakes','بیداری شبانه'],['energy','انرژی صبح']]){
+   const entry=sample(k)
+   if(entry)trend.push({label:l,n:entry.n,value:fa(k==='onset'?Math.round(entry.avg):entry.avg.toFixed(1))+(k==='onset'?' دقیقه':k==='wakes'?' بار':' از ۵')})
+ }
+ const previous=Object.entries(d.logs).filter(([k])=>k>=day(2*n-1)&&k<day(n-1)).map(([,v])=>v.q).filter(Number.isFinite)
+ if(previous.length>=3&&values('q').length>=3)info.unshift('میانگین کیفیت در این دوره با '+fa(values('q').length)+' ثبت، '+fa(avg(values('q')).toFixed(1))+' از ۵ بود. در '+fa(n)+' روز قبل با '+fa(previous.length)+' ثبت، '+fa(avg(previous).toFixed(1))+' بود.')
+ return {rows,avg:avg(good.map(r=>r.minutes)),quality:avg(good.map(r=>r.q)),spread,info,trend}
 }

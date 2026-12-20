@@ -17,10 +17,10 @@ export function player(){
  return `<main class="player" style="--focus:${Number(t?.art??a)===3?'68%':Number(t?.art??a)===0?'23%':'50%'};--image:url('${E(art(t?.art??a))}')">
  <div class="head">${icon('minimize','chevron-down','کوچک کردن')}<span>${breath?'تنفس آرام':E(kinds[s.kind])}</span>${icon('finish','x','پایان جلسه')}</div>
  <div class="artspace">${breath?orb:''}</div>
- <section class="deck"><div class="head"><div class="grow"><h1>${E(s.title)}</h1><p>${t?E(t.title)+' · '+(t.credit?'روایت':'صدای مصنوعی'):sceneOnly?E(Object.keys(s.levels).map(id=>track(id)?.title).join(' و ')):'در حد راحتی نفس بکش. هر وقت خواستی توقف کن.'}</p></div>${fav(t?.id||'scene'+s.scene)}</div>
+ <section class="deck"><div class="head"><div class="grow"><h1>${E(s.title)}</h1><p>${t?E(t.title)+' · '+(t.credit?'روایت':'صدای مصنوعی'):sceneOnly?E(Object.keys(s.levels).map(id=>track(id)?.title).join(' و ')):'در حد راحتی نفس بکش. هر وقت خواستی توقف کن.'}</p></div>${t?fav(t.id):icon('mixName','bookmark','ذخیرهٔ جلسه')}</div>
  ${t?`<input aria-label="موقعیت پخش" id="seek" dir="ltr" type="range" value="${position()}" step=".1" max="${t.seconds}"><div dir="ltr" class="head times"><bdi id="pos">${clock(position())}</bdi><bdi>${clock(t.seconds)}</bdi></div>`:'<progress id="remaining" value="'+elapsed()+'" max="'+s.limit+'"></progress>'}
  <div class="transport">${t?icon('seek:-15','rotate-ccw','۱۵ ثانیه عقب'):icon('layer:b0','cloud-rain','باران',s.levels.b0?'lit':'')}${maxi('toggle',stop,playing)}${t?icon('seek:15','rotate-cw','۱۵ ثانیه جلو'):icon('mixer','sliders-horizontal','تنظیم صدا')}</div>
- <div class="playerOpts">${btn('timer',I('timer')+'<bdi id="left">'+clock((s.limit-elapsed())/1000)+'</bdi>','chip')+icon('mixer','sliders-horizontal','میکس و بلندی صدا')+(cfg.downloads?icon('getAudio:'+(t?.id||'current'),'download','دانلود صدا'):'')+icon('more','ellipsis','گزینه‌های بیشتر')}</div>
+ <div class="playerOpts">${btn('timer',I('timer')+'<bdi id="left">'+clock((s.limit-elapsed())/1000)+'</bdi>','chip')+icon('mixer','sliders-horizontal','میکس و بلندی صدا')+(cfg.downloads&&(t||sceneOnly)?icon('getAudio:current','download','دانلود صداهای جلسه'):'')+icon('more','ellipsis','گزینه‌های بیشتر')}</div>
  </section></main>`
 }
 const taskNames=['نوشتن کارهای فردا','کم کردن نور','تنفس آرام','شنیدن داستان','مرور بدن','یک دقیقه سکوت']
@@ -61,7 +61,7 @@ function offer(){
 function mixer(){
  let beds=tracks.filter(t=>t.kind==='bed')
  return `<p>هر صدا را لمس کن تا به فضا اضافه یا از آن کم شود.</p><div class="layers">${beds.map(t=>chip('layer:'+t.id,I(['cloud-rain','waves','flame','train-front','trees','wind','fan','music-2'][+t.id.slice(1)]||'music-2')+E(t.title),t.id in s.levels)).join('')}</div>
- ${sliders()}${primary('mixName','ذخیرهٔ ترکیب','bookmark')}${btn('close','برگشت به پخش','link centered')}`
+ ${sliders()}${primary('mixName','ذخیرهٔ جلسه','bookmark')}${btn('close','برگشت به پخش','link centered')}`
 }
 export function panel(){
  let a=ui.arg,r=rec(),t=get(a),l=lessons[+a],p=plans[ui.plan]||plans[0]
@@ -73,8 +73,8 @@ export function panel(){
  ${t.audio?primary('playTrack:'+a,'شروع پخش','play'):''}${t.audio&&cfg.downloads?row('getAudio:'+a,'download',ui.down.includes(a)?'حذف دانلود':'دریافت برای آفلاین',fa((t.bytes/1048576).toFixed(1))+' مگابایت'):''}
  ${t.text?'<details><summary>خواندن متن</summary><article>'+E(t.text)+'</article></details>':''}${t.credit?'<small>'+E(t.credit)+'</small>':''}`]
  case 'mixer':return ['فضای من',mixer()]
- case 'mixName':return ['ذخیرهٔ ترکیب',field('یک اسم آشنا','name','text','','maxlength="48" placeholder="باران خانهٔ من"')+primary('saveMix','ذخیره')]
- case 'more':return ['جلسهٔ من',sliders()+`<label class="line"><input type="checkbox" id="chain" ${d.chain?'checked':''}>پخش پیوستهٔ داستان‌ها تا پایان زمان</label>${row('timer','timer','تغییر زمان و محو صدا')+row('dim','moon','تغییر نور شب')+(get(s.voice)?.text?'<details><summary>متن</summary><article>'+E(get(s.voice).text)+'</article></details>':'')}`]
+ case 'mixName':return ['ذخیرهٔ جلسه','<p>'+E(details({...s,minutes:Math.ceil(s.limit/60000)}))+'</p><small>بلندی هر صدا و زمان محوشدن هم ذخیره می‌شود.</small>'+field('یک اسم آشنا','name','text','','maxlength="48" placeholder="باران خانهٔ من"')+primary('saveMix','ذخیره')]
+ case 'more':return ['جلسهٔ من',row('mixName','bookmark','ذخیرهٔ جلسه','صداها، بلندی و زمان')+sliders()+`<label class="line"><input type="checkbox" id="chain" ${d.chain?'checked':''}>پخش پیوستهٔ داستان‌ها تا پایان زمان</label>${row('timer','timer','تغییر زمان و محو صدا')+row('dim','moon','تغییر نور شب')+(get(s.voice)?.text?'<details><summary>متن</summary><article>'+E(get(s.voice).text)+'</article></details>':'')}`]
  case 'mind':return ['خلوت ذهن',mind()]
  case 'shuffle':return ['از تصویری به تصویر دیگر',`<p>هر تصویر را چند لحظه در خیال ببین. نیازی به پیدا کردن رابطه‌ای بین آن‌ها نیست.</p><div class="banner">${cover(ui.shuffle%4)}<h2>${words[ui.shuffle%words.length]}</h2></div>${primary('word','تصویر بعدی')+btn('breathe','پایان با تنفس کوتاه','link centered')}`]
  case 'journal':return ['دفتر خصوصی','<p>فقط در این مرورگر ذخیره می‌شود. هرکس که به این نمایهٔ مرورگر دسترسی دارد می‌تواند آن را ببیند.</p>'+btn('mind','یادداشت تازه','link')+(privateList().map((n,i)=>`<article class="wash"><small>${n.legacy?'از نسخهٔ قبل':jalali(day(0,n.at))} ${E(n.time||'')}</small>${E(n.body)}${n.next?'<p>قدم بعدی · '+E(n.next)+'</p>':''}${btn('delNote:'+i,'حذف','danger')}</article>`).join('')||'<p>یادداشتی نداری.</p>')]
@@ -89,7 +89,7 @@ export function panel(){
  row('offer','sparkles',plus()?'مدیریت اشتراک نمایشی':'خوابان پلاس','پرداخت صرفاً نمایشی')+row('routine','list-checks','روال شبانه و یادآور')+
  row('journal','notebook-pen','دفتر خصوصی')+row('storage','download','مدیریت دانلودها')+
  row('privacy','shield-check','حریم خصوصی و داده‌ها')+row('about','circle-help','راهنما و منابع')+row('refresh','refresh-cw','بررسی نسخهٔ تازه')]
- case 'privacy':return ['داده‌های تو',`<p>نوشته‌های خلوت ذهن از این مرورگر خارج نمی‌شوند. دفتر مهمان روی دستگاه می‌ماند. با حساب، پاسخ‌ها و سابقهٔ خواب روی سرور ذخیره می‌شوند. نسخه‌های پشتیبان تا ۱۴ نوبت نگه داشته می‌شوند.</p>
+ case 'privacy':return ['داده‌های تو',`<p>متن خلوت ذهن را به سرور نمی‌فرستیم. خروجی شخصی شامل این نوشته‌هاست. نام جلسه‌ها در حساب همگام می‌شود. دفتر مهمان روی دستگاه می‌ماند. با حساب، پاسخ‌ها و سابقهٔ خواب روی سرور ذخیره می‌شوند. نسخه‌های پشتیبان تا ۱۴ نوبت نگه داشته می‌شوند.</p>
  <label class="line"><input type="checkbox" id="analytics" ${read('kh:allow')?'checked':''}>مشارکت اختیاری در آمار استفاده</label><small>با یک شناسهٔ تصادفی بازدید، نوع تمرین، بازخورد و مراحل اشتراک نمایشی ثبت می‌شود. بدون متن، نام و اطلاعات خواب. سابقهٔ شناسه تا ۹۰ روز نگه داشته می‌شود.</small>
  ${row('export','download','خروجی شخصی با نوشته‌ها')+row('reset','refresh-cw','شروع دوبارهٔ پیشنهادها','دفتر خواب و سابقه باقی می‌مانند')+btn(me?'erase':'wipe',me?'حذف حساب':'پاک کردن اطلاعات مهمان','danger')}`]
  case 'storage':return ['صداهای روی دستگاه',`<p>${fa(ui.down.length)} فایل · ${fa((ui.down.reduce((n,id)=>n+(get(id)?.bytes||0),0)/1048576).toFixed(1))} مگابایت</p>${ui.down.map(id=>get(id)?row('getAudio:'+id,'trash-2',get(id).title,'حذف دانلود'):'').join('')}${ui.down.length?btn('clearDownloads','پاک کردن همهٔ دانلودها','danger'):'<small>از صفحهٔ هر قصه یا پخش‌کننده، صدا را دانلود کن.</small>'}${row('tab:listen','headphones','انتخاب صدا')}`]

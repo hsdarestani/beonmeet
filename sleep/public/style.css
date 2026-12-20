@@ -259,3 +259,9 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:17px;height:17px;b
 .storyCover{filter:saturate(.72)}
 @media(max-width:649px){.vista{background-position:center,24% center}.intro .postcard{background-position:center,20% center}}
 @media(min-width:650px){.gallery{max-width:750px;margin:auto}}
+
+.summary{padding:.75rem 1rem;margin:14px 0;background:var(--panel);border-radius:16px;text-align:right}
+.summary>span{display:block;color:var(--sea);font-size:13px;font-weight:650}
+.summary>p{margin:4px 0;color:var(--ink);font-size:14px}
+.summary .head{padding:6px 0;font-size:14px}
+.summary .head small{display:inline}
