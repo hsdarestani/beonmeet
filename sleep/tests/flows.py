@@ -11,11 +11,23 @@ log=[]
 with sync_playwright() as pw:
  opts=dict(executable_path=os.environ.get('CHROME','/usr/bin/google-chrome'),args=['--no-sandbox','--disable-gpu'])
  if os.getenv('QA_PROXY'):opts.update(proxy={'server':os.environ['HTTPS_PROXY']})
- b=pw.chromium.launch(**opts)
+ webkit=os.getenv('KHAABAN_WEBKIT')
+ if webkit:
+  if LIVE or os.environ.get('KHAABAN_FIXTURE')!='1' or URL!='http://127.0.0.1:8085':raise RuntimeError('WebKit isolation requires local fixture')
+  b=pw.webkit.launch(executable_path=webkit)
+ else:b=pw.chromium.launch(**opts)
+ def offline(value):
+  if not webkit:return p.context.set_offline(value)
+  # Playwright's built-in network emulation bypasses the WPE service worker.
+  import signal
+  pid=int(os.environ['KHAABAN_TEST_SERVER'])
+  parent=next(x for x in Path('/proc/'+str(pid)+'/status').read_text().splitlines() if x.startswith('PPid:'))
+  if pid<=1 or int(parent.split()[1])!=os.getppid():raise RuntimeError('not fixture')
+  os.kill(pid,signal.SIGSTOP if value else signal.SIGCONT)
  def context():
   ctx=b.new_context(ignore_https_errors=bool(os.getenv('QA_PROXY')),locale='fa-IR',timezone_id='Asia/Tehran',viewport={'width':390,'height':844},has_touch=True,is_mobile=True,reduced_motion='reduce')
   p=ctx.new_page()
-  p.set_default_timeout(25000 if LIVE else 5000)
+  p.set_default_timeout(25000 if LIVE else 12000 if webkit else 5000)
   p.on('pageerror',lambda e:log.append(e.stack))
   p.on('console',lambda m:log.append(m.text[:130]) if m.type=='error' and '401' not in m.text and 'ERR_INTERNET_DISCONNECTED' not in m.text else None)
   return p
@@ -37,10 +49,12 @@ with sync_playwright() as pw:
   p.screenshot(path=str(OUT/(name+'.png')))
  def local(key='kh:guest'):return p.evaluate('k=>JSON.parse(localStorage.getItem(k))',key)
  def wait(s):
-  deadline=time.monotonic()+(35 if LIVE else 6)
+  deadline=time.monotonic()+(35 if LIVE else 12 if webkit else 6)
   while time.monotonic()<deadline:
    if p.evaluate(s):return
    p.wait_for_timeout(120)
+  if p.locator('.player').count():
+   print('Media status',p.evaluate('''async()=>Object.values((await import('/audio.js')).state.lines).map(({el,gain})=>[el.currentTime,el.readyState,el.networkState,el.paused,el.error?.code,gain?.context.state])'''))
   raise AssertionError((s,log,p.locator('body').inner_text()[-150:]))
  def layout(screen,w):
   bad=p.evaluate("""()=>[document.documentElement.scrollWidth,document.body.scrollWidth, ...Array.from(document.querySelectorAll('dialog')).map(d=>d.scrollWidth-d.clientWidth+innerWidth)]""")
@@ -83,7 +97,7 @@ with sync_playwright() as pw:
  assert p.evaluate("async()=>Object.values((await import('/audio.js')).state.lines).every(l=>l.el.paused)")
  click('toggle')
  wait("document.querySelector('#seek').valueAsNumber>"+str(at+1))
- print('Chrome tab switch, interruption pause and resumption passed',flush=True)
+ print(('WebKit' if webkit else 'Chrome')+' tab switch, interruption pause and resumption passed',flush=True)
  click('toggle')
  assert sel('toggle').get_attribute('aria-label')=='پخش'
  click('toggle');click('mixer');click('layer:b2')
@@ -162,7 +176,7 @@ with sync_playwright() as pw:
   click('pick:'+str(i));assert sel('start').count();click('close')
  click('routine');p.check('[data-done="0"]');shot('23-routine');click('close')
  wait('navigator.serviceWorker.controller!==null')
- p.context.set_offline(True)
+ offline(True)
  p.reload(wait_until='domcontentloaded')
  click('tab:listen');click('track:t0');click('playTrack:t0')
  wait("document.querySelector('#seek')?.valueAsNumber>.1")
@@ -170,7 +184,7 @@ with sync_playwright() as pw:
  finish()
  click('cat:bed');click('scene:2')
  wait("async()=>{let s=(await import('/audio.js')).state;return s&&Object.keys(s.lines).length===2&&Object.values(s.lines).every(l=>l.el.currentTime>.1)}")
- finish();p.context.set_offline(False)
+ finish();offline(False)
  print('Offline navigation, playback, range requests, two-track playback passed',flush=True)
  for w in widths:
   p.set_viewport_size(dict(width=w,height=880))
@@ -200,7 +214,9 @@ with sync_playwright() as pw:
    click('settings');click('account');click('logout');wait("!localStorage.getItem('kh:account')")
    click('settings');click('account');p.fill('#user',username);p.fill('#pass',password);p.locator('form .primary').click()
    wait("localStorage.getItem('kh:account')==='true'")
-   click('settings');click('account');click('erase');p.fill('#confirmPass',password);click('confirm:erase')
+   click('settings');click('account');click('erase');p.fill('#confirmPass',password)
+   with p.expect_navigation(wait_until='domcontentloaded'):
+    click('confirm:erase')
    wait("!localStorage.getItem('kh:account')")
    assert p.context.request.get(URL+'/api/me').status==401
   finally:
