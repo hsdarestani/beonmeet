@@ -2,30 +2,42 @@ name: Build sleep media
 on:
   push:
     branches: [apps/sleep-smarbiz]
-    paths: ['sleep/build.py','.github/workflows/sleep-site.yml']
+    paths: ['sleep/studio/**','.github/workflows/sleep-site.yml']
 permissions:
   contents: read
+concurrency: sleep-media
 jobs:
   media:
     runs-on: ubuntu-24.04
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cd sleep
           sudo apt-get update -qq
-          sudo apt-get install -y lame
-          pip install piper-tts==1.3.0 scipy
-          python -m piper.download_voices fa_IR-amir-medium
-          python build.py
-          curl -fsSL https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/webfonts/Vazirmatn-Regular.woff2 -o public/fa.woff2
-          curl -fsSL https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/OFL.txt -o public/OFL.txt
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q piper-tts==1.9.2 numpy==2.5.5
+          cd sleep
+          OPENBLAS_NUM_THREADS=1 python3 studio/render.py beds voice index
+          tar czf ../sounds.tar.gz -C public sound catalog.json
       - uses: appleboy/scp-action@v1
         with:
           host: 143.20.60.195
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: "sleep/public/*"
-          target: /var/www/sleep.smarbiz.sbs/
-          strip_components: 2
-      - run: curl -fsS https://sleep.smarbiz.sbs/v14.mp3 -o /dev/null
+          source: sounds.tar.gz
+          target: /opt/khaaban/media/${{ github.sha }}/
+          command_timeout: 15m
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          script: |
+            set -eu
+            cd /opt/khaaban/media/${{ github.sha }}
+            tar xzf sounds.tar.gz
+            test "$(find sound -name '*.mp3'|wc -l)" = 48
+            python3 -c 'import json; d=json.load(open("catalog.json")); assert len(d)==48;print([(r["id"],r["seconds"]) for r in d])'
+            touch ready
