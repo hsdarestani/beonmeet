@@ -2,7 +2,7 @@ name: Test live sleep app
 on:
   push:
     branches: [apps/sleep-smarbiz]
-    paths: ['sleep/release','.github/workflows/sleep-qa.yml']
+    paths: ['sleep/release','sleep/qa-target','.github/workflows/sleep-qa.yml']
 permissions:
   contents: read
 concurrency:
@@ -14,11 +14,15 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Wait for this exact release on the existing domain
         run: |
           pip install -q playwright
+          target=$GITHUB_SHA
+          if git diff --quiet HEAD^ HEAD -- sleep/release; then target=$(head -1 sleep/qa-target); fi
           for i in {1..100}; do
-            if curl -fsS https://sleep.smarbiz.sbs/sw.js | grep -q "$GITHUB_SHA"; then exit 0; fi
+            if curl -fsS https://sleep.smarbiz.sbs/sw.js | grep -q "$target"; then exit 0; fi
             sleep 5
           done
           exit 1

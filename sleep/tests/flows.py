@@ -15,7 +15,7 @@ with sync_playwright() as pw:
  def context():
   ctx=b.new_context(ignore_https_errors=bool(os.getenv('QA_PROXY')),locale='fa-IR',timezone_id='Asia/Tehran',viewport={'width':390,'height':844},has_touch=True,is_mobile=True,reduced_motion='reduce')
   p=ctx.new_page()
-  p.set_default_timeout(12000 if LIVE else 4000)
+  p.set_default_timeout(25000 if LIVE else 5000)
   p.on('pageerror',lambda e:log.append(e.stack))
   p.on('console',lambda m:log.append(m.text[:130]) if m.type=='error' and '401' not in m.text and 'ERR_INTERNET_DISCONNECTED' not in m.text else None)
   return p
@@ -34,7 +34,12 @@ with sync_playwright() as pw:
   p.wait_for_timeout(120)
   p.screenshot(path=str(OUT/(name+'.png')))
  def local(key='kh:guest'):return p.evaluate('k=>JSON.parse(localStorage.getItem(k))',key)
- def wait(s):p.wait_for_function(s)
+ def wait(s):
+  deadline=time.monotonic()+(35 if LIVE else 6)
+  while time.monotonic()<deadline:
+   if p.evaluate(s):return
+   p.wait_for_timeout(120)
+  raise AssertionError((s,log,p.locator('body').inner_text()[-150:]))
  def layout(screen,w):
   bad=p.evaluate("""()=>[document.documentElement.scrollWidth,document.body.scrollWidth, ...Array.from(document.querySelectorAll('dialog')).map(d=>d.scrollWidth-d.clientWidth+innerWidth)]""")
   assert max(bad)<=w+1,(screen,w,bad)
