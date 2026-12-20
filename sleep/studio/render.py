@@ -86,6 +86,7 @@ def landscape(i):
     
 def setup():
     import onnxruntime as rt
+    rt.disable_telemetry_events()
     from piper_tts import PiperVoice
     global voice
     old=rt.SessionOptions
@@ -100,11 +101,12 @@ def setup():
 def narrate(row):
     from piper_tts import SynthesisConfig
     part,kind,title,art,premium,body=row
+    if kind=='story':part='book'+part[1:]
     f=OUT/(part+'.mp3')
     if f.exists() and os.environ.get('REUSE'):return
     story=kind=='story'
     audio=bytearray()
-    cfg=SynthesisConfig(length_scale=1.35 if story else 1.28, noise_scale=.45,noise_w_scale=.29)
+    cfg=SynthesisConfig(length_scale=1.44 if story else 1.28, noise_scale=.45,noise_w_scale=.29)
     def rest(seconds):audio.extend(bytes(int(22050*seconds)*2))
     rest(.45)
     for paragraph in [title]+body.split('\n'):
@@ -112,8 +114,8 @@ def narrate(row):
             if not sentence:continue
             for chunk in voice.synthesize(sentence,cfg):
                 audio.extend(chunk.audio_int16_bytes)
-            rest(1.65 if story else 2.5)
-        rest(2 if story or paragraph==title else 11 if kind=='scan' else 8)
+            rest(2.6 if story else 2.5)
+        rest(3.2 if story else 2 if paragraph==title else 11 if kind=='scan' else 8)
     encode(part,bytes(audio),22050,False,True)
 
 def rows():
@@ -122,6 +124,9 @@ def rows():
         for block in src.read_text().strip().split('\n\n'):
             fields,body=block.split('\n',1)
             part,kind,title,art,pro=fields.split('|')
+            if kind=='story':
+                chapter=HERE/'chapters'/(part+'.txt')
+                if chapter.is_file():body+='\n'+chapter.read_text().strip()
             rows.append((part,kind,title,int(art),pro=='1',body))
     return rows
 
@@ -129,19 +134,22 @@ if __name__=='__main__':
     data=rows()
     if 'beds' in sys.argv:
         with ProcessPoolExecutor(2) as pool:list(pool.map(landscape,range(8)))
-    if 'voice' in sys.argv:
+    if 'voice' in sys.argv or 'prepare' in sys.argv:
         source(MODEL,'reza.onnx','2651a4faf8cd2ccc3c66d2bfee165a3513e7ad65aabea99773bb756aab7b51ec')
         source(MODEL+'.json','reza.onnx.json','cf082030ba08b2fa75feab74fdcd924f3a3d17e48dbfd4a47b56db645245a6ad')
-        with ProcessPoolExecutor(int(os.getenv('WORKERS',2)),initializer=setup) as pool:list(pool.map(narrate,data))
+    if 'voice' in sys.argv:
+        if [r.split(':')[0].strip() for r in Path('/proc/net/dev').read_text().splitlines()[2:]]!=['lo']:
+            raise RuntimeError('Voice rendering requires a loopback-only network namespace')
+        with ProcessPoolExecutor(int(os.getenv('WORKERS',2)),initializer=setup) as pool:list(pool.map(narrate,[r for r in data if not os.getenv('ONLY') or r[0] in os.environ['ONLY'].split(',')]))
     if 'index' in sys.argv:
         assert len(data)==40 and len(set(r[0] for r in data))==40
         catalog=[]
         for i,title in enumerate(['باران','موج','آتش','قطار','جنگل','باد','کولر','موسیقی']):
             data.append(('b'+str(i),'bed',title,[1,3,0,0,1,2,0,2][i],False,''))
         for part,kind,title,art,pro,body in data:
-            f=OUT/(part+'.mp3')
+            f=OUT/(('book'+part[1:] if kind=='story' else part)+'.mp3')
             sec=duration(f)
-            assert sec>45 and f.stat().st_size>10000
+            assert sec>(1160 if kind=='story' else 45) and f.stat().st_size>10000
             catalog.append(dict(id=part,kind=kind,title=title,art=art,pro=pro,text=body,seconds=sec,bytes=f.stat().st_size,audio='/sound/'+f.name,voice='' if kind=='bed' else 'm'))
         (OUT.parent/'catalog.json').write_text(json.dumps(catalog,ensure_ascii=False))
 

@@ -5,30 +5,90 @@ on:
     paths: ['sleep/studio/**','.github/workflows/sleep-site.yml']
 permissions:
   contents: read
-concurrency: sleep-media
 jobs:
-  media:
+  render:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 30
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        batch: [north,central,forest,sea,guides]
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-          pip install -q piper-tts==1.9.2 numpy==2.5.5
+      - id: select
+        run: |
           cd sleep
-          OPENBLAS_NUM_THREADS=1 python3 studio/render.py beds voice index
-          tar czf ../sounds.tar.gz -C public sound catalog.json
+          case "${{ matrix.batch }}" in
+            north) list=t0,t1,t2 ;;
+            central) list=t3,t4,t5 ;;
+            forest) list=t6,t7 ;;
+            sea) list=t8,t9 ;;
+            guides) list=$(grep '|' studio/guides.fa |cut -d'|' -f1 |paste -sd ,) ;;
+          esac
+          if [[ $list == t* ]];then
+            for t in ${list//,/ };do test -s "studio/chapters/$t.txt" || exit 0;done
+          fi
+          echo "only=$list" >> "$GITHUB_OUTPUT"
+          echo "key=$( (cat studio/render.py studio/*.fa; for f in ${list//,/ }; do if test -f studio/chapters/$f.txt; then cat studio/chapters/$f.txt; fi;done) | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        if: steps.select.outputs.only != ''
+        with:
+          path: sleep/public/sound
+          key: khaaban-v2-${{ matrix.batch }}-${{ steps.select.outputs.key }}
+      - name: Fetch pinned public inputs, then render with networking disabled
+        if: steps.select.outputs.only != '' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          ONLY: ${{ steps.select.outputs.only }}
+        run: |
+          set -euo pipefail
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          cd sleep
+          python3 -m venv .voice
+          .voice/bin/pip install -q piper-tts==1.9.2 numpy==2.5.5
+          .voice/bin/python studio/render.py prepare
+          if [[ "${{ matrix.batch }}" == guides ]]; then
+            OPENBLAS_NUM_THREADS=1 .voice/bin/python studio/render.py beds
+          fi
+          sudo unshare --net -- runuser -u "$(id -un)" -- env ONLY="$ONLY" OPENBLAS_NUM_THREADS=1 "$PWD"/.voice/bin/python studio/render.py voice
+      - uses: actions/upload-artifact@v4
+        if: steps.select.outputs.only != ''
+        with:
+          name: sound-${{ matrix.batch }}
+          path: sleep/public/sound/*.mp3
+          retention-days: 1
+  media:
+    runs-on: ubuntu-24.04
+    needs: render
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sound-*
+          merge-multiple: true
+          path: sleep/public/sound
+      - id: verify
+        run: |
+          cd sleep
+          if [[ $(find studio/chapters -type f -name '*.txt' | wc -l) != 10 ]]; then echo 'Editorial preview only'; exit 0; fi
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          pip install -q numpy==2.5.5
+          python3 studio/render.py index
+          tar cf ../sounds.tar -C public sound catalog.json
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       - uses: appleboy/scp-action@v1
+        if: steps.verify.outputs.ready == 'true'
         with:
           host: 143.20.60.195
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: sounds.tar.gz
+          source: sounds.tar
           target: /opt/khaaban/media/${{ github.sha }}/
           command_timeout: 15m
       - uses: appleboy/ssh-action@v1
+        if: steps.verify.outputs.ready == 'true'
         with:
           host: 143.20.60.195
           port: 9011
@@ -37,7 +97,7 @@ jobs:
           script: |
             set -eu
             cd /opt/khaaban/media/${{ github.sha }}
-            tar xzf sounds.tar.gz
+            tar xf sounds.tar
             test "$(find sound -name '*.mp3'|wc -l)" = 48
             python3 -c 'import json; d=json.load(open("catalog.json")); assert len(d)==48;print([(r["id"],r["seconds"]) for r in d])'
             touch ready
