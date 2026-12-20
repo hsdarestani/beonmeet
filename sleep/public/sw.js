@@ -1,28 +1,36 @@
-const SHELL='khaab-shell-v2',AUDIO='khaab-tracks-v1',assets=['/','/library.js','/fa.woff2','/bold.woff2','/moon.webp','/tales.webp','/sleep192.png','/sleep512.png','/app.webmanifest'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(SHELL).then(c=>c.addAll(assets)).then(()=>self.skipWaiting())));
-self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+// Release marker is replaced by the deployer. A complete asset set must install before activation.
+const VERSION='kh-shell-__RELEASE__', AUDIO='kh-audio-v3'
+const shell=['/','/app.webmanifest','/style.css','/mark.svg','/icon192.png','/icon512.png','/mask.png','/catalog.json','/fa.woff2','/bold.woff2','/credits.html','/lucide.txt','/OFL.txt',...['app','icons','store','core','program','views','audio','panels'].map(k=>'/'+k+'.js'),...Array.from({length:13},(_,i)=>i).map(k=>'/art/'+k+'.webp')]
+self.addEventListener('install',e=>e.waitUntil((async()=>{
+ const c=await caches.open(VERSION)
+ await c.addAll(shell.map(x=>new Request(x,{cache:'reload'})))
+ await self.skipWaiting()
+})()))
+self.addEventListener('activate',e=>e.waitUntil((async()=>{
+ for(const key of await caches.keys())if((key.startsWith('kh-shell-')||key.startsWith('khaab-shell-'))&&key!==VERSION)await caches.delete(key)
+ await self.clients.claim()
+})()))
 self.addEventListener('fetch',e=>{
- const req=e.request,u=new URL(req.url);
- if(req.method!=='GET'||u.origin!==location.origin)return;
- if(/^\/(s\d+|v\d+)\.mp3$/.test(u.pathname)){
-  e.respondWith(track(req,u));return;
- }
- if(assets.includes(u.pathname))e.respondWith(shell(req,u.pathname));
-});
-async function shell(req,key){
- const cache=await caches.open(SHELL);
- if(key!=='/'){const hit=await cache.match(key);if(hit)return hit}
- try{const r=await fetch(req);if(r.ok)await cache.put(key,r.clone());return r}
- catch{ return (await cache.match(key))||Response.error() }
-}
-async function track(req,u){
- const c=await caches.open(AUDIO),hit=await c.match(u.pathname);
- if(!hit)return fetch(req);
- const range=req.headers.get('Range');
- if(!range)return hit;
- const m=range.match(/^bytes=(\d+)-(\d*)$/i);
- if(!m)return fetch(req);
- const buf=await hit.arrayBuffer(),n=buf.byteLength,start=+m[1],end=m[2]?Math.min(+m[2],n-1):n-1;
- if(start>end)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+n}});
- return new Response(buf.slice(start,end+1),{status:206,headers:{'Content-Range':'bytes '+start+'-'+end+'/'+n,'Content-Type':'audio/mpeg','Content-Length':String(end-start+1),'Accept-Ranges':'bytes'}});
+ const r=e.request,u=new URL(r.url)
+ if(r.method!=='GET'||u.origin!==location.origin)return
+ if(shell.includes(u.pathname))e.respondWith((async()=>{
+   const c=await caches.open(VERSION)
+   const hit=await c.match(u.pathname)
+   return hit||fetch(r)
+ })())
+ else if(u.pathname.endsWith('.mp3'))e.respondWith(audio(r,u))
+})
+async function audio(req,u){
+ const c=await caches.open(AUDIO)
+ let res=await c.match(u.pathname)
+ if(!res&&/^\/s\d+\.mp3$/.test(u.pathname))res=await caches.match(u.pathname,{cacheName:'khaab-tracks-v1'})
+ if(!res)return fetch(req)
+ const range=req.headers.get('Range')
+ if(!range)return res
+ const m=/^bytes=(\d*)-(\d*)$/.exec(range)
+ const b=await res.blob(),n=b.size
+ if(!m)return new Response(null,{status:416})
+ const start=m[1]?+m[1]:Math.max(0,n-Number(m[2])),end=m[1]&&m[2]?Math.min(+m[2],n-1):n-1
+ if(start>end)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+n}})
+ return new Response(b.slice(start,end+1),{status:206,headers:{'Content-Type':'audio/mpeg','Content-Length':String(end-start+1),'Content-Range':'bytes '+start+'-'+end+'/'+n,'Accept-Ranges':'bytes'}})
 }

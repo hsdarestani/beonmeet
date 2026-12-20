@@ -2,123 +2,46 @@ name: Test live sleep app
 on:
   push:
     branches: [apps/sleep-smarbiz]
-    paths: ['sleep/public/index.html','sleep/public/sw.js','sleep/public/app.webmanifest','sleep/art/**']
+    paths: ['sleep/release','.github/workflows/sleep-qa.yml']
 permissions:
   contents: read
+concurrency: sleep-live-checks
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Wait for this exact release on the existing domain
+        run: |
           pip install -q playwright
-          for i in {1..36}; do
-            if curl -fsS https://sleep.smarbiz.sbs/ -o /tmp/live && cmp -s /tmp/live sleep/public/index.html; then break; fi
-            sleep 4
+          for i in {1..100}; do
+            if curl -fsS https://sleep.smarbiz.sbs/sw.js | grep -q "$GITHUB_SHA"; then exit 0; fi
+            sleep 5
           done
-          cmp /tmp/live sleep/public/index.html
-          python -u - /usr/bin/google-chrome https://sleep.smarbiz.sbs/ <<'PY'
-          from playwright.sync_api import sync_playwright
-          import sys
-          with sync_playwright() as pw:
-           b=pw.chromium.launch(executable_path=sys.argv[1],args=['--no-sandbox','--disable-gpu'])
-           p=b.new_page(viewport={'width':390,'height':844},timezone_id='Asia/Tehran',locale="fa-IR")
-           errors=[]
-           p.on('pageerror',lambda e: errors.append(str(e)))
-           p.set_default_timeout(12000)
-           p.goto(sys.argv[2],wait_until='domcontentloaded',timeout=30000)
-           p.wait_for_selector('#heroPlay')
-           p.evaluate('document.fonts.ready')
-           ev=p.evaluate
-           click=p.click
-           print(p.title())
-           click('#heroPlay')
-           p.wait_for_function('all().length===2 && all().every(a=>a.currentTime>.1)')
-           click('#toggle')
-           assert ev('!playing')
-           click('#toggle')
-           click('nav button:nth-child(2)')
-           click('.sound:nth-child(3) button')
-           assert ev('playing&&all().length===3')
-           click('.sound:nth-child(8) button')
-           assert ev("mode==='plan'")
-           click('dialog .prime')
-           assert ev('data.pro&&playing')
-           click('.head .prime')
-           p.fill('#mixName','آرامش')
-           click('form .prime')
-           assert ev('data.mixes.length===1')
-           click('main .panel button')
-           assert ev('all().length===3')
-           click('nav button:nth-child(3)')
-           click('.story .glass')
-           click('.story button')
-           p.wait_for_function('voice && voice.currentTime>.05')
-           click('.player input[type=checkbox]')
-           print(ev('[data.chain,voice.duration,voice.seekable.length]'));ev('voice.playbackRate=10')
-           p.wait_for_function('cue===1 && voice.currentTime>.1')
-           click('dialog .round')
-           click('#mini .desc')
-           click('.player .chip')
-           click('dialog .timer button')
-           assert ev('until>Date.now()')
-           ev('until=Date.now()+500')
-           p.wait_for_function('!playing&&!all().length')
-           print('audio, saved mix, demo, autoplay, timer passed')
-           ev('go(0)')
-           click('.quick button:nth-child(4)')
-           p.fill('#awake','30')
-           click('form button')
-           assert ev('data.logs[day()].minutes===450')
-           click('.history button')
-           p.fill('#awake','20')
-           click('form button')
-           assert ev('data.logs[day()].minutes===460')
-           ev('go(3);breath()')
-           click('#breathe')
-           assert ev("document.querySelector('#orb').classList.contains('run')")
-           ev('closePanel();routine()')
-           click('dialog input')
-           click('dialog .link')
-           click('dialog .prime')
-           ev('closePanel();notes()')
-           p.fill('#note','یادداشت آزمایشی')
-           click('dialog .prime')
-           p.reload(wait_until='domcontentloaded')
-           p.wait_for_selector('#heroPlay')
-           assert ev("data.note==='یادداشت آزمایشی'&&data.fav[0]===0&&data.done[day()].includes(0)&&data.logs[day()].minutes===460&&data.mixes.length===1")
-           print('diary, routine, favorites, breath, note and persistence passed')
-           for w in [320,360,375,390,430,640,768,820,960,1280,1440]:
-            p.set_viewport_size({'width':w,'height':820})
-            for i in range(6):
-             assert ev('n=>{go(n);return document.body.scrollWidth}',i)<=w, (w,i)
-            for fn in ['notes','routine','plan','settings','entry','breath','timer']:
-             assert ev('f=>{window[f]();let ok=dlg.scrollWidth<=dlg.clientWidth+1;closePanel();return ok}',fn),(w,fn)
-           print('11 viewport sizes passed')
-           ev('go(4)')
-           click('.history button:nth-of-type(2)')
-           click('dialog .danger')
-           assert ev('!data.logs[day()]')
-           ev('settings()')
-           click('dialog .danger')
-           click('dialog .danger')
-           p.wait_for_function('!data.pro && !data.fav.length && !data.note')
-           ev("async()=>{for(const asset of ['moon.webp','tales.webp','fa.woff2','bold.woff2',...Array.from({length:20},(_,i)=>'s'+i+'.mp3'),...Array.from({length:15},(_,i)=>'v'+i+'.mp3')]){let r=await fetch(asset);if(!r.ok|| (await r.blob()).size<1000)throw Error(asset)}}")
-           ev("go(0);settings()")
-           click('#download')
-           p.wait_for_function('data.downloaded && navigator.serviceWorker.controller',timeout=65000)
-           p.context.set_offline(True)
-           p.reload(wait_until='domcontentloaded')
-           click('#heroPlay')
-           p.wait_for_function('all().length===2 && all().every(a=>a.currentTime>.1)')
-           ev("read(0)")
-           p.wait_for_function('voice && voice.currentTime>.1')
-           ev("jump(5)")
-           p.wait_for_function('voice.currentTime>5')
-           p.context.set_offline(False)
-           print("offline reload, mixed sound, narration and seeking passed")
-           assert not errors,errors
-           print('deletion, reset, all 35 tracks, typography and art passed')
-           b.close()
+          exit 1
+      - name: Check manifests, links and deployed media lengths
+        run: |
+          set -eu
+          curl -fsS https://sleep.smarbiz.sbs/ | cmp - sleep/public/index.html
+          python3 - <<'PY'
+          import json,urllib.request as u
+          origin='https://sleep.smarbiz.sbs'
+          rows=json.load(u.urlopen(origin+'/catalog.json'))
+          assert len(rows)==48
+          for t in rows:
+            r=u.urlopen(u.Request(origin+t['audio'],method="HEAD"))
+            assert r.status==200 and int(r.headers['Content-Length'])==t['bytes']
+          for path in ['/admin.html','/credits.html','/app.webmanifest','/icon192.png','/icon512.png','/mask.png','/OFL.txt','/lucide.txt','/api/health']:
+            assert u.urlopen(origin+path).status==200
           PY
+      - name: Exercise guest and temporary QA account through Chrome
+        env:
+          SITE: https://sleep.smarbiz.sbs
+        run: python3 -u sleep/tests/flows.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: khaaban-browser
+          path: qa-shots
+          retention-days: 7

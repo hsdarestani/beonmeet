@@ -7,10 +7,35 @@ permissions:
   contents: read
 concurrency: sleep-production
 jobs:
-  verify-host:
+  publish:
     runs-on: ubuntu-24.04
+    timeout-minutes: 18
     steps:
-      - name: Check existing sleep host without changing it
+      - uses: actions/checkout@v4
+      - name: Test isolated API and package only Khaaban
+        run: |
+          set -euo pipefail
+          cd sleep
+          for f in public/*.js; do node --check "$f"; done
+          bash -n ops/release.sh
+          test -s public/index.html
+          base64 -d art/bold.woff2.b64 > public/bold.woff2
+          echo "836fae7d42d83faa249bc00e0099592be98a1fa260d22d82f269b6091e585627  public/bold.woff2" | sha256sum -c
+          grep -Eq '^[0-9a-f]{40}$' release
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          /usr/bin/python3 -m pip install --target vendor --only-binary=:all: --quiet --no-compile -r api/requirements.txt
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/vendor /usr/bin/python3 api/test_server.py
+          sed -i "s/__RELEASE__/${GITHUB_SHA}/" public/sw.js
+          tar -czf ../sleep.tar.gz api ops public vendor release
+      - uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: sleep.tar.gz
+          target: /opt/khaaban/releases/${{ github.sha }}/
+      - name: Validate staged media, snapshot, install and atomically switch sleep only
         uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
@@ -19,12 +44,17 @@ jobs:
           password: ${{ secrets.PASS }}
           script: |
             set -eu
-            f=/etc/nginx/conf.d/sleep.smarbiz.sbs.conf
-            grep -q 'server_name sleep.smarbiz.sbs;' "$f"
-            grep -q 'root /var/www/sleep.smarbiz.sbs;' "$f"
-            sha256sum "$f" /var/www/sleep.smarbiz.sbs/index.html
-            command -v python3 systemctl
-            python3 -c 'import sqlite3,ssl,sys; print(sys.version.split()[0],sqlite3.sqlite_version)'
-            command -v ffprobe || true
-            df -Pm /var/www/sleep.smarbiz.sbs | awk 'NR==2{print "Available MB:",$4}'
-            nginx -t 2>/dev/null
+            cd /opt/khaaban/releases/${{ github.sha }}
+            tar xzf sleep.tar.gz
+            v=$(head -1 release)
+            test -f "/opt/khaaban/media/$v/ready"
+            cp "/opt/khaaban/media/$v/catalog.json" public/
+            cp -a "/opt/khaaban/media/$v/sound" public/
+            bash ops/release.sh "${{ github.sha }}"
+      - name: Verify public HTTPS and exact release
+        run: |
+          curl -fsS --retry 4 https://sleep.smarbiz.sbs/ | cmp - sleep/public/index.html
+          curl -fsS --retry 4 https://sleep.smarbiz.sbs/sw.js | cmp - sleep/public/sw.js
+          curl -fsS https://sleep.smarbiz.sbs/api/health | grep -q true
+          curl -fsS https://sleep.smarbiz.sbs/catalog.json -o sleep/public/catalog.json
+          node sleep/tests/core.test.mjs
