@@ -2,7 +2,7 @@ import {track,notice,write,read,resumeKey,event,kinds,tracks,plus,d,save} from '
 import {scenes} from './core.js'
 export const cache='kh-audio-v3'
 const AudioGraph=window.AudioContext||window.webkitAudioContext
-let ctx,tickId,tail,request=0
+let ctx,tickId
 export let state=null
 const volumeOf=(s,id)=>s.master/100*(id===s.voice?s.narration:s.levels[id])/100
 function output(s,id,level){
@@ -50,7 +50,7 @@ export function snapshot(){
  s.item.duration=Math.floor(elapsed()/1000)
  s.item.levels={...s.levels}
  s.item.sounds=Object.keys(s.levels).map(id=>track(id)?.title).join(' و ').slice(0,96)
- write(resumeKey(),{issue:s.issue,scene:s.scene,title:s.title,minutes:s.minutes,voice:s.voice,levels:s.levels,pos:position(),spent:elapsed(),pref:s.pref,night:s.night})
+ write(resumeKey(),{rescue:!!s.rescue,issue:s.issue,scene:s.scene,title:s.title,minutes:s.minutes,voice:s.voice,levels:s.levels,pos:position(),spent:elapsed(),pref:s.pref,night:s.night})
  save()
 }
 function adjust(s){
@@ -163,6 +163,7 @@ export function volume(id,v){
 export function finish(done=false){
  const s=state;if(!s)return
  clearInterval(tickId);snapshot();s.playing=false;state=null;retire(s);media()
+ if(s.rescue)write(resumeKey(),null)
  if(done){
   write(resumeKey(),null);s.item.complete=true;event('finish',s.kind)
  }

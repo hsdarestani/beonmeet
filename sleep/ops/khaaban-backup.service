@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up isolated Khaaban database and uploads
+[Service]
+Type=oneshot
+User=khaaban
+Group=khaaban
+UMask=0077
+Environment=KHAABAN_DATA=/var/lib/khaaban PYTHONPATH=/opt/khaaban/current/vendor PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/khaaban/current/api/server.py backup
+ProtectSystem=strict
+ReadWritePaths=/var/lib/khaaban
+NoNewPrivileges=yes
+PrivateTmp=true

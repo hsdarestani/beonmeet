@@ -3,7 +3,7 @@ import {nights} from './program.js'
 export const read=(k,f=null)=>{try{return JSON.parse(localStorage.getItem(k))??f}catch{return f}}
 export function write(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(v));return true}catch{notice('فضای ذخیره‌سازی در دسترس نیست. از داده‌ها خروجی بگیر.');return false}}
 let tip
-export function notice(s){const el=document.querySelector('#toast');if(!el)return;el.textContent=s;el.hidden=false;clearTimeout(tip);tip=setTimeout(()=>el.hidden=true,4200)}
+export function notice(s){const el=document.querySelector('#toast');if(!el)return;const parent=document.querySelector('dialog')||document.body;if(el.parentElement!==parent)parent.appendChild(el);el.textContent=s;el.hidden=false;clearTimeout(tip);tip=setTimeout(()=>el.hidden=true,4200)}
 export async function api(path,body){
  const res=await fetch('/api/'+path,body?{method:'POST',headers:{'X-Khaaban':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:JSON.stringify(body)}:{cache:'no-store'})
  if(!res.ok)throw Object.assign(new Error(({401:'نام کاربری یا رمز درست نیست. دوباره وارد شو.',403:'دسترسی مجاز نیست.',404:'مورد پیدا نشد.',409:'داده تغییر کرده یا این نام قبلاً استفاده شده.',413:'حجم داده زیاد است.',422:'فایل خوانده نشد.',429:'تعداد درخواست‌ها زیاد است. یک دقیقه صبر کن.'})[res.status]||'اطلاعات را دوباره بررسی کن.'),{status:res.status})
@@ -18,7 +18,7 @@ export const oldNames='باران نرم|موج دریا|باد دره|بارا�
 export function track(id){return get(id)||(/^old([0-9]|1[0-9])$/.test(id)?{id,kind:'bed',title:oldNames[+id.slice(3)],audio:'/s'+id.slice(3)+'.mp3'}:null)}
 export async function library(){
  const [base,live]=await Promise.all([fetch('/catalog.json').then(r=>r.json()),api('catalog').then(x=>{write('kh:catalog',x);return x}).catch(()=>read('kh:catalog',{}))])
- tracks=base
+ tracks=base.map(t=>t.kind==='story'?{...t,art:[4,5,6,1,10,8,4,6,11,9][+t.id.slice(1)]}:t)
  lessons=nights.map(n=>({...n}))
  for(const [key,val] of Object.entries(live)){
     const [type,id]=key.split(/-(.*)/)

@@ -56,6 +56,7 @@ def limit(ip,bucket,n):
         require(rates[key]<=n,429)
 @app.before_request
 def guard():
+    if not request.path.startswith('/api/'):return
     ip=request.headers.get('X-Real-IP',request.remote_addr) if SECURE else request.remote_addr
     auth=request.path in ('/api/join','/api/login')
     limit(ip,'auth' if auth else 'all',12 if auth else 240)
@@ -71,6 +72,7 @@ def guard():
         require(g.user and g.user['admin'],403)
 @app.after_request
 def finalize(resp):
+    if not request.path.startswith('/api/'):return resp
     if g.get('db'):
         if resp.status_code<400:g.db.commit()
         else:g.db.rollback()
@@ -165,7 +167,13 @@ def demo():
     r=user()
     d=obj()
     require(d.get('name')==r['name'] and type(d.get('activate'))==bool)
-    until=now()+30*86400 if d['activate'] else 0
+    plan=string(d.get('plan','base'),48)
+    require(re.fullmatch('[a-zA-Z0-9_-]+',plan))
+    item=one('select live from cms where key=? and live is not null','config' if plan=='base' else 'plan-'+plan)
+    require(plan=='base' or item)
+    v=json.loads(item[0]) if item else {}
+    require(not v.get('disabled'))
+    until=now()+min(v.get('days',30),3650)*86400 if d['activate'] else 0
     query('update users set plus=? where id=?',until,r['id'])
     return jsonify(plus=until)
 
@@ -189,6 +197,9 @@ def admin_save():
         if k in v:
             require(type(v[k])==int and 0<v[k]<=100000000)
             clean[k]=v[k]
+    if 'days' in clean:require(clean['days']<=3650)
+    if key.startswith('lesson-'):require(clean.get('title') and clean.get('text') and clean.get('activity') and clean.get('question') and clean.get('action'))
+    if key.startswith('plan-') or key=='config':require(clean.get('price'))
     for k in ['pro','hidden','disabled','program','downloads','analytics']:
         if k in v:clean[k]=v[k] is True
     if key.startswith('track-') and not clean.get('hidden'):
@@ -203,7 +214,7 @@ def admin_save():
             require(f.exists() and clean.get('credit'))
             if field=='audio':
                 clean.update(seconds=probe(f),bytes=f.stat().st_size)
-        elif field=='art':require(re.fullmatch('[0-3]',path))
+        elif field=='art':require(re.fullmatch('[0-9]|1[0-2]',path))
         else:
             require(re.fullmatch(r'/sound/[a-z]+\d+\.mp3',path))
             orig=json.loads((ROOT.parent/'public/catalog.json').read_text())

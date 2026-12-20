@@ -9,7 +9,7 @@ export const clock=s=>fa(Math.floor(Math.max(0,s)/60)+':'+String(Math.floor(Math
 export const esc=x=>String(x??'').replace(/[<>"'&]/g,k=>'&#'+k.charCodeAt(0)+';')
 export const ids=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
 export const scenes=[
- ['باران پشت پنجره',1,{b0:52,b5:15}],['جنگل‌های شمال',1,{b4:34,b5:18}],['موج‌های خزر',3,{b1:49,b5:12}],['کلبه در برف',0,{b2:45,b5:17}],['قطار شبانه',0,{b3:38,b0:17}],['شب کویر',2,{b5:24,b7:19}],['کولر تابستانی',3,{b6:43}],['شومینه و باران',1,{b0:40,b2:27}]]
+ ['باران پشت پنجره',1,{b0:52,b5:15}],['جنگل‌های شمال',4,{b4:34,b5:18}],['موج‌های خزر',3,{b1:49,b5:12}],['کلبه در برف',9,{b2:45,b5:17}],['قطار شبانه',5,{b3:38,b0:17}],['شب کویر',2,{b5:24,b7:19}],['کولر تابستانی',6,{b6:43}],['شومینه و باران',8,{b0:40,b2:27}]]
 export const issues=[
  ['ذهنم خاموش نمی‌شه','cloudy','m1',0,'تصویرهای پراکنده','چند تصویر ساده را بدون دنبال کردن یک داستان امتحان کن.'],
  ['استرس فردا رو دارم','notebook-pen','m0',1,'فردا روی کاغذ','کار فردا را می‌توانی همین‌جا بنویسی و به بعد بسپاری.'],
@@ -40,13 +40,14 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  const awake=logs.filter(l=>l.wakes>=2).length
  const last=recent.at(-1)
  const night=h>=1&&h<5&&!p.shift
- const i=issue??(night&&p.awaken!==0&&!lesson?3:p.issue??(p.race?0:p.noise?4:p.shift?5:p.goal===1||awake>=3?3:p.goal===2?5:7))
+ const i=issue??(night&&p.awaken>0&&!lesson?3:p.issue??(p.race?0:p.noise?4:p.shift?5:p.goal===1||awake>=3?3:p.goal===2?5:p.goal===3?2:7))
  const [, ,base,sc,title,why]=issues[i]
  const short=last?.help===-1||logs.filter(x=>x.energy<=2&&x.energy>0).length>=3
  let time=minutes||(i===3?5:short||p.latency===0?8:p.latency>=2?20:12)
  if(!minutes&&p.wake&&!p.shift){let [a,b]=p.wake.split(':').map(Number),left=(a*60+b-h*60-new Date(now).getMinutes()+1440)%1440;if(left<45)time=5}
  let voice=lesson?.action??base
  let scene=sc,reason=why,levels
+ if(p.shift&&i===5)reason='برای شیفت متغیر، این گام کوتاه را به پایان کارت وصل کن.'
  const allowed=id=>!id||tracks.some(t=>t.id===id&&t.audio&&(!t.pro||pro)&&(!p.narrator||!t.voice||t.voice===p.narrator))
  const options=recent.filter(s=>s.issue===i && s.pref===(p.pref||'auto')&&allowed(s.voice)&&s.levels&&!Object.keys(s.levels).some(k=>k.startsWith('old')||!allowed(k)))
  const ranked=new Map()
@@ -56,7 +57,7 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
    ranked.set(key,{s,score:(prev?.score||0)+(s.help===1?4:s.help===-1?-5:0)+(s.complete?.25:0),positive:s.help===1||!!prev?.positive})
  }
  const best=[...ranked.values()].filter(o=>o.positive&&o.score>1&&o.s.help!==-1).sort((a,b)=>b.score-a.score)[0]?.s
- if(best&&i!==3&&(!lesson||pro||best.voice===lesson.action)){
+ if(best&&i!==3&&(!lesson||best.voice===lesson.action)){
    voice=best.voice;scene=best.scene??sc;levels={...best.levels}
    reason='قبلاً این ترکیب را برای همین حال مفید دانستی.'
    if(!minutes&&best.complete&&best.minutes&&!short)time=best.minutes
@@ -67,7 +68,7 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  else if(i===3&&awake>=3)reason=fa(awake)+' بار در هفت روز گذشته، دست‌کم دو بیداری ثبت کردی.'
  if(p.pref==='music'&&!best)scene=5
  if(['nature','music','silent'].includes(p.pref))voice=''
- if(!allowed(voice))voice=tracks.find(t=>t.kind==='relax'&&allowed(t.id))?.id||''
+ if(voice&&!allowed(voice))voice=tracks.find(t=>t.kind==='relax'&&allowed(t.id))?.id||''
  if(!levels)levels={...scenes[scene][2]}
  if(p.pref==='silent'){levels={};reason='سکوت را انتخاب کردی. راهنما روی صفحه همراهت می‌ماند.'}
  if(p.pref==='music'&&!best)levels={b7:42}
@@ -75,7 +76,7 @@ export function recommend(d,{issue,minutes,now=Date.now(),lesson,pro=false,track
  if(!voice&&p.pref!=='silent'&&!best)reason=p.narrator?'برای این تمرین هنوز صدای دلخواهت را نداریم. امشب با صدای محیط شروع کن.':'صدای بدون گفتار را امتحان کن. می‌توانی ترکیبش را تغییر بدهی.'
  const track=tracks.find(t=>t.id===voice)
  if(track?.kind==='story'&&!minutes)time=Math.max(time,Math.ceil(track.seconds/60))
- const display=best&&voice?track?.title:lesson&&voice?track?.title:!voice&&p.pref!=='silent'?(p.pref==='music'?'موسیقی شب':scenes[scene][0]):title
+ const display=voice&&voice!==base?track?.title:best&&voice?track?.title:lesson&&voice?track?.title:!voice&&p.pref!=='silent'?(p.pref==='music'?'موسیقی شب':scenes[scene][0]):title
  return {issue:i,scene,voice,levels,title:display||title,minutes:time,reason,pref:p.pref||'auto'}
 }
 export function stats(d,n){
