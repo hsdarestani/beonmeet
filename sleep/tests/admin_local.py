@@ -8,6 +8,8 @@ key='qa_'+secrets.token_hex(5)
 pwd=secrets.token_urlsafe(24)
 out=Path(os.environ['SHOTS'])/'admin-local'
 out.mkdir(parents=True,exist_ok=True)
+def expected(name):
+ return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0','public/sound/'+name+'.mp3']))
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path=os.environ["CHROME"],args=['--no-sandbox','--disable-gpu'])
  ctx=b.new_context(locale='fa-IR',timezone_id='Asia/Tehran',viewport={'width':1366,'height':940})
@@ -40,10 +42,10 @@ with sync_playwright() as pw:
  assert 'track-sample' not in get()
  click('edit:track-sample');p.click('button[value=publish]');p.locator('[data-a="edit:track-sample"]').wait_for()
  first=get()['track-sample']
- assert abs(first['seconds']-128)<1 and first['art'].endswith('.webp')
+ assert abs(first['seconds']-expected('n0'))<0.15 and first['art'].endswith('.webp')
  click('edit:track-sample');upload('audio','public/sound/n1.mp3');p.click('button[value=publish]');p.locator('[data-a="edit:track-sample"]').wait_for()
  second=get()['track-sample']
- assert abs(second['seconds']-95)<1 and first['audio']!=second['audio']
+ assert abs(second['seconds']-expected('n1'))<0.15 and first['audio']!=second['audio']
  click('edit:track-sample');p.click('button[value=unpublish]');p.locator('[data-a="edit:track-sample"]').wait_for()
  assert 'track-sample' not in get()
  click('page:lesson');click('edit:lesson-0');take('03-lesson')
