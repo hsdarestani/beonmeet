@@ -101,7 +101,7 @@ def setup():
 def narrate(row):
     from piper_tts import SynthesisConfig
     part,kind,title,art,premium,body=row
-    if kind=='story':part='book'+part[1:]
+    if kind=='story':part='tale'+part[1:]
     f=OUT/(part+'.mp3')
     if f.exists() and os.environ.get('REUSE'):return
     story=kind=='story'
@@ -114,8 +114,8 @@ def narrate(row):
             if not sentence:continue
             for chunk in voice.synthesize(sentence,cfg):
                 audio.extend(chunk.audio_int16_bytes)
-            rest(2.6 if story else 2.5)
-        rest(3.2 if story else 2 if paragraph==title else 11 if kind=='scan' else 8)
+            rest(1.65 if story else 2.5)
+        rest(2.4 if story else 2 if paragraph==title else 11 if kind=='scan' else 8)
     encode(part,bytes(audio),22050,False,True)
 
 def rows():
@@ -147,9 +147,15 @@ if __name__=='__main__':
         for i,title in enumerate(['باران','موج','آتش','قطار','جنگل','باد','کولر','موسیقی']):
             data.append(('b'+str(i),'bed',title,[1,3,0,0,1,2,0,2][i],False,''))
         for part,kind,title,art,pro,body in data:
-            f=OUT/(('book'+part[1:] if kind=='story' else part)+'.mp3')
+            f=OUT/(('tale'+part[1:] if kind=='story' else part)+'.mp3')
             sec=duration(f)
-            assert sec>(1160 if kind=='story' else 45) and f.stat().st_size>10000
+            assert sec>(1200 if kind=='story' else 45) and f.stat().st_size>10000
+            if kind=='story':
+                assert len(body.split())>=1850 and sec<2700
+                measure=subprocess.run(['ffmpeg','-hide_banner','-nostats','-xerror','-i',str(f),
+                    '-af','silencedetect=n=-48dB:d=1.5','-f','null','-'],capture_output=True,check=True)
+                quiet=sum(map(float,re.findall(r'silence_duration: ([0-9.]+)',measure.stderr.decode())))
+                print(f'{part}: {sec:.2f} seconds including pauses, {sec-quiet:.2f} excluding long quiet intervals')
+                assert sec-quiet>=1200
             catalog.append(dict(id=part,kind=kind,title=title,art=art,pro=pro,text=body,seconds=sec,bytes=f.stat().st_size,audio='/sound/'+f.name,voice='' if kind=='bed' else 'm'))
         (OUT.parent/'catalog.json').write_text(json.dumps(catalog,ensure_ascii=False))
-
