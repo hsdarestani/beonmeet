@@ -30,6 +30,7 @@ undo() {
     systemctl restart khaaban.service
   else
     systemctl disable --now khaaban-backup.timer khaaban.service || true
+    if [ "$(readlink "$base/current")" = "$new" ];then unlink "$base/current";fi
   fi
   if ! cmp -s "$snap/site.conf" "$conf"; then
     install -m 644 "$snap/site.conf" "$conf"
@@ -55,7 +56,7 @@ mkdir -p "$snap"
 cp -p "$conf" "$snap/site.conf"
 grep -q 'server_name sleep.smarbiz.sbs;' "$conf"
 grep -q 'root /var/www/sleep.smarbiz.sbs;' "$conf"
-if [ -L "$base/current" ]; then
+if [ -L "$base/current" ] && [ -L "$web" ]; then
   test "$(readlink "$web")" = "$(readlink "$base/current")/public"
   readlink "$base/current" >"$snap/old-target"
   systemctl start khaaban-backup.service
@@ -107,7 +108,7 @@ PY
   nginx -t
   systemctl reload nginx
 fi
-curl --retry 4 -fsS --resolve sleep.smarbiz.sbs:443:127.0.0.1 https://sleep.smarbiz.sbs/api/health
+curl --retry 6 --retry-all-errors --retry-delay 2 -fsS --resolve sleep.smarbiz.sbs:443:127.0.0.1 https://sleep.smarbiz.sbs/api/health
 systemctl enable --now khaaban-backup.timer
 systemctl start khaaban-backup.service
 ln -s "$new/public" "$snap/previous"

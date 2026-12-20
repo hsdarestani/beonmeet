@@ -5,7 +5,9 @@ export function write(k,v){try{if(v===null)localStorage.removeItem(k);else local
 let tip
 export function notice(s){const el=document.querySelector('#toast');if(!el)return;const parent=document.querySelector('dialog')||document.body;if(el.parentElement!==parent)parent.appendChild(el);el.textContent=s;el.hidden=false;clearTimeout(tip);tip=setTimeout(()=>el.hidden=true,4200)}
 export async function api(path,body){
- const res=await fetch('/api/'+path,body?{method:'POST',headers:{'X-Khaaban':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:JSON.stringify(body)}:{cache:'no-store'})
+ const controller=new AbortController()
+ const expiry=!body&&setTimeout(()=>controller.abort(),path==='catalog'?2600:4500)
+ const res=await fetch('/api/'+path,body?{method:'POST',headers:{'X-Khaaban':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:JSON.stringify(body)}:{cache:'no-store',signal:controller.signal}).finally(()=>clearTimeout(expiry))
  if(!res.ok)throw Object.assign(new Error(({401:'نام کاربری یا رمز درست نیست. دوباره وارد شو.',403:'دسترسی مجاز نیست.',404:'مورد پیدا نشد.',409:'داده تغییر کرده یا این نام قبلاً استفاده شده.',413:'حجم داده زیاد است.',422:'فایل خوانده نشد.',429:'تعداد درخواست‌ها زیاد است. یک دقیقه صبر کن.'})[res.status]||'اطلاعات را دوباره بررسی کن.'),{status:res.status})
  return res.json()
 }
