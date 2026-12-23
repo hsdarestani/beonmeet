@@ -8,6 +8,17 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: appleboy/scp-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          source: telepraxis/index.html
+          target: /var/www/telepraxis-release
       - uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
@@ -17,12 +28,34 @@ jobs:
           script: |
             set -eu
             d=telepraxis.smarbiz.sbs
-            root=/var/www/telepraxis
             cfg=/etc/nginx/sites-available/$d
-            test ! -e "$cfg"
-            command -v certbot
-            install -d "$root"
-            echo "server { listen 80; server_name $d; root $root; location / { return 404; } location ^~ /.well-known/acme-challenge/ { try_files \$uri =404; } }" > "$cfg"
-            ln -s "$cfg" /etc/nginx/sites-enabled/
-            nginx -t && systemctl reload nginx
-            certbot certonly --webroot -w "$root" -d "$d" --non-interactive --keep-until-expiring
+            src=/var/www/telepraxis-release/telepraxis/index.html
+            echo "cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974  $src" | sha256sum -c -
+            install -m644 "$src" /var/www/telepraxis/index.html
+            cp "$cfg" "$cfg.previous"
+            cat > "$cfg" <<'CONFIG'
+            server {
+              listen 80;
+              server_name telepraxis.smarbiz.sbs;
+              root /var/www/telepraxis;
+              location ^~ /.well-known/acme-challenge/ { try_files $uri =404; }
+              location / { return 301 https://telepraxis.smarbiz.sbs$request_uri; }
+            }
+            server {
+              listen 443 ssl;
+              server_name telepraxis.smarbiz.sbs;
+              ssl_certificate /etc/letsencrypt/live/telepraxis.smarbiz.sbs/fullchain.pem;
+              ssl_certificate_key /etc/letsencrypt/live/telepraxis.smarbiz.sbs/privkey.pem;
+              root /var/www/telepraxis;
+              add_header X-Robots-Tag noindex;
+              add_header X-Frame-Options DENY;
+              add_header Cache-Control no-cache;
+              add_header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; frame-ancestors 'none'; base-uri 'none'";
+              location / { try_files $uri $uri/ =404; }
+            }
+            CONFIG
+            if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
+            sleep 2
+            curl -fsS https://$d/ | sha256sum | grep cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974
+      - name: Verify public TLS and content
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974
