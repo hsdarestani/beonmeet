@@ -1,4 +1,4 @@
-name: Telepraxis static site
+name: Telepraxis synthetic practice
 on:
   push:
     branches: [telepraxis-static]
@@ -17,7 +17,7 @@ jobs:
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: telepraxis/index.html
+          source: telepraxis/index.html,telepraxis/server.py,telepraxis/telepraxis.service
           target: /var/www/telepraxis-release
       - uses: appleboy/ssh-action@v1
         with:
@@ -30,8 +30,24 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            echo "4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19  $src" | sha256sum -c -
-            install -m644 "$src" /var/www/telepraxis/index.html
+            echo "cedba00c405499909bc379dbac7990e199961690f456f4d7cd4d216f9ee3f10c  $src" | sha256sum -c -
+            unit=telepraxis-presentation
+            stage=/var/www/telepraxis-release/telepraxis
+            dest=/opt/$unit
+            if ! systemctl is-active --quiet "$unit"; then
+              test -z "$(ss -H -ltn 'sport = :18746')"
+            fi
+            python3 -c 'from zoneinfo import ZoneInfo; ZoneInfo("Europe/Berlin"); import sqlite3'
+            python3 -m py_compile "$stage/server.py"
+            install -d -m755 "$dest"
+            install -m644 "$stage/server.py" "$dest/server.py"
+            install -m644 "$stage/telepraxis.service" "/etc/systemd/system/$unit.service"
+            systemctl daemon-reload
+            systemctl enable "$unit"
+            systemctl restart "$unit"
+            sleep 2
+            curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' http://127.0.0.1:18746/api | grep -q '"owner": true'
+
             cp "$cfg" "$cfg.previous"
             cat > "$cfg" <<'CONFIG'
             server {
@@ -50,12 +66,17 @@ jobs:
               add_header X-Robots-Tag noindex;
               add_header X-Frame-Options DENY;
               add_header Cache-Control no-cache;
-              add_header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; frame-ancestors 'none'; base-uri 'none'";
+              add_header Content-Security-Policy "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; frame-ancestors 'none'; base-uri 'none'";
+              location = /api { client_max_body_size 8k; proxy_pass http://127.0.0.1:18746; proxy_read_timeout 10s; }
               location / { try_files $uri $uri/ =404; }
             }
             CONFIG
             if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
+            install -m644 "$src" /var/www/telepraxis/index.html
             sleep 2
-            curl -fsS https://$d/ | sha256sum | grep 4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19
+            curl -fsS https://$d/ | sha256sum | grep cedba00c405499909bc379dbac7990e199961690f456f4d7cd4d216f9ee3f10c
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep cedba00c405499909bc379dbac7990e199961690f456f4d7cd4d216f9ee3f10c
+      - name: Check public session
+        run: |
+          curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' https://telepraxis.smarbiz.sbs/api | grep -q '"owner": true'

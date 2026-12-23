@@ -1,0 +1,21 @@
+[Unit]
+Description=Telepraxis synthetic practice
+After=network.target
+[Service]
+DynamicUser=yes
+StateDirectory=telepraxis-presentation
+WorkingDirectory=/var/lib/telepraxis-presentation
+Environment=TP_MODE=synthetic
+Environment=TP_ORIGIN=https://telepraxis.smarbiz.sbs
+Environment=TP_PORT=18746
+ExecStart=/usr/bin/python3 -I -B /opt/telepraxis-presentation/server.py
+Restart=on-failure
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+MemoryMax=180M
+TasksMax=48
+UMask=0077
+[Install]
+WantedBy=multi-user.target
