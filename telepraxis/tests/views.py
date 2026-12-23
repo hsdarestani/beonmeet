@@ -9,7 +9,7 @@ with sync_playwright() as pw:
   for i,name in enumerate(['Patient','Doctor','Administration']):
    p.locator('header select').select_option(str(i));p.locator('header:not([inert]) nav').get_by_text(['Termine','Kalender','Finanzen'][i],exact=True).wait_for()
    p.screenshot(path=f'screens/{name}-{width}.png',full_page=True)
-   if width==(390 if i==0 else 1440):
+   if width in (390,1440):
     data=base64.b64encode(p.screenshot(type='jpeg',quality=72)).decode()
     for j in range(0,len(data),5000):print('PREVIEW'+name+' '+data[j:j+5000])
   p.close()

@@ -30,7 +30,7 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            echo "1ebeb8410dccd364c8394310543b16cae88cdf1350ef08f3f4df7bf035135fff  $src" | sha256sum -c -
+            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="dd3ef3a3dea78caf56f25866eefc2265cfea40c9", "Wrong Telepraxis source revision"' "$src"
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
@@ -75,9 +75,9 @@ jobs:
             install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/manifest.webmanifest" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
             sleep 2
-            curl -fsS https://$d/ | sha256sum | grep 1ebeb8410dccd364c8394310543b16cae88cdf1350ef08f3f4df7bf035135fff
+            curl -fsS https://$d/ | cmp - "$src"
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 1ebeb8410dccd364c8394310543b16cae88cdf1350ef08f3f4df7bf035135fff
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | cmp - telepraxis/index.html
       - name: Check public session
         run: |
           curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' https://telepraxis.smarbiz.sbs/api | grep -q '"owner": true'
