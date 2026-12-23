@@ -30,7 +30,7 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            echo "cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974  $src" | sha256sum -c -
+            echo "4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19  $src" | sha256sum -c -
             install -m644 "$src" /var/www/telepraxis/index.html
             cp "$cfg" "$cfg.previous"
             cat > "$cfg" <<'CONFIG'
@@ -56,6 +56,6 @@ jobs:
             CONFIG
             if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
             sleep 2
-            curl -fsS https://$d/ | sha256sum | grep cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974
+            curl -fsS https://$d/ | sha256sum | grep 4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep cfdfaf6e480fb17d448a49126bc65e7ddd607404da03ca9ab4bb413c6346f974
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 4e0759e4b767a0c2a4a78c4a2ae8d63325ea0e90e38662802a25e7b0778bfb19
