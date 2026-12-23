@@ -384,7 +384,7 @@ function exampleBar(){
  let k=data.example
  if(!k&&page!==0)return
  let controls=btn('Alle Funktionen','showExamples()','clipboard-list')
- if(k==='P26'&&data.visits[0]?.pay===2&&role===0)controls+=primary('Erstattung prüfen',"request('start',{role:2},()=>{go(2);document.querySelector('details').open=true},'')")
+ if(k==='P26'&&data.visits[0]?.pay===2&&role===0)controls+=primary('Erstattung prüfen',"request('start',{role:2},()=>{go(2);expanded='bill0';document.querySelector('[data-key=bill0]').open=true},'')")
  if(k)controls+=demo+'<b>'+k+' · '+examples[k]+'</b>'+btn('Neu starten','switchExample(data.example)')+btn('Beenden','switchExample()')+btn('Schnittstellen','providerDialog()')
  $('main').insertAdjacentHTML('afterbegin','<div class="row exampleBar">'+controls+'</div>')
 }

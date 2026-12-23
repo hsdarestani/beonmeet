@@ -30,7 +30,7 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            echo "163fbe5d5399743dcd8673f47dac44c05d7ca8d612fb128f035ae45b77260b9e  $src" | sha256sum -c -
+            echo "8200c6ab03773a362dcab60a5c8ab219ed56e9e7c77085c8e074888846cf41a2  $src" | sha256sum -c -
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
@@ -75,9 +75,9 @@ jobs:
             install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/manifest.webmanifest" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
             sleep 2
-            curl -fsS https://$d/ | sha256sum | grep 163fbe5d5399743dcd8673f47dac44c05d7ca8d612fb128f035ae45b77260b9e
+            curl -fsS https://$d/ | sha256sum | grep 8200c6ab03773a362dcab60a5c8ab219ed56e9e7c77085c8e074888846cf41a2
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 163fbe5d5399743dcd8673f47dac44c05d7ca8d612fb128f035ae45b77260b9e
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 8200c6ab03773a362dcab60a5c8ab219ed56e9e7c77085c8e074888846cf41a2
       - name: Check public session
         run: |
           curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' https://telepraxis.smarbiz.sbs/api | grep -q '"owner": true'
