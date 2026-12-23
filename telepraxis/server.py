@@ -14,6 +14,8 @@ def init():
     with closing(sqlite3.connect(DB)) as c:
         c.executescript("""
         pragma journal_mode=WAL;
+        create table if not exists accounts(practice text primary key,name text unique,password text,recovery text);
+        create table if not exists media(room text primary key,call text,offer text,answer text,expires integer);
         create table if not exists codes(id text primary key,value text,expires integer,attempts integer,practice text);
         create table if not exists downloads(practice text,visit text,stamp integer,role integer,document integer);
         create table if not exists practices(id text primary key,revision integer,body text,expires integer);
@@ -67,9 +69,21 @@ def case_action(d,r,m):
     i=len(case['steps'])
     actor,count=routes[k][i];permit(r,actor)
     choice=number(m['choice'],count-1)
+    if k=='benefits' and not cid:
+        start=m.get('validFrom',day())
+        end=m.get('validUntil',day(30))
+        require(all(type(x) is str and len(x)==10 for x in (start,end)))
+        try:
+            require(all(str(dt.date.fromisoformat(x))==x for x in (start,end)))
+        except ValueError:raise Reject(422)
+        require(start<=end and end>=day())
+        case.update(validFrom=start,validUntil=end)
     if not cid:rows.insert(0,case)
     case['steps'].append(dict(choice=choice,at=int(time.time()),actor=r))
     refused=(i,choice) in {'lab':[(1,1)],'family':[(1,1)],'benefits':[(1,1),(2,1)],'practice':[(1,1),(2,1)],'accessReview':[(1,1),(2,1)],'clinicInvite':[(1,1)],'catalogue':[(1,1),(2,1)],'region':[(1,1),(2,1)],'staffing':[(1,1),(2,1)],'coverage':[(1,1)],'pharmacy':[(2,1)],'medicine':[(1,2),(2,1)]}.get(k,[])
+    if k=='benefits' and i and day()>case.get('validUntil',day()):
+        refused=True
+        case['expired']=True
     case['closed']=refused or len(case['steps'])==len(routes[k])
     case['denied']=refused
     choice0=case['steps'][0]['choice']
@@ -78,10 +92,11 @@ def case_action(d,r,m):
         if k=='family':f['guardian']=0 if refused else 2
         if k=='coverage':f['proof']=0 if refused else 2
         if k=='accessReview':f['licence']=0 if refused else int(time.time())+86400
-        if k=='benefits':f['enrolled']=0 if refused else choice0+1
+        if k=='benefits':
+            f['enrolled']=0 if refused else choice0+1
+            f['contract']={key:case.get(key,day()) for key in ('validFrom','validUntil')}
         if k=='catalogue' and not refused:
-            f['question']=choice0
-            f['qversion']=f.get('qversion',1)+1
+            publish(d,choice0)
         if k=='connector':f['connection'+str(choice0)]=1 if choice==0 else 0
         if k=='incidentCase':f['interrupted']=0 if choice==0 else choice0+1
     elif k=='incidentCase':f['interrupted']=choice0+1
@@ -114,7 +129,7 @@ def apply(d,r,m):
         require(d.get('example'),403)
         k=str(m['service'])
         jobs=d.setdefault('jobs',{})
-        jobs[k]=provider.submit(m['service'],m['outcome'],jobs.get(k,{}))
+        jobs[k]=provider.submit(m['service'],m['outcome'],jobs.get(k,{}),m)
         return ''
     if d.get('example'):
         for service in provider.dependencies(m):
@@ -163,11 +178,19 @@ def apply(d,r,m):
         allow=['reminder asyncRx city topic','','staff incident retry question catalog connection0 connection1 connection2 connection3']
         if k=='ticket':
             require((r,f.get(k,0),p) in [(0,0,1),(2,1,2),(2,2,3),(0,3,0)],403)
+            tickets=d.setdefault('tickets',[])
+            if p==1:
+                require(len(tickets)<100,429)
+                f['topic']=number(m.get('topic',0),2)
+                tickets.insert(0,dict(number=101+len(tickets),topic=f['topic'],steps=[]))
+            elif not tickets:
+                tickets.append(dict(number=100,topic=f.get('topic',0),steps=[]))
+            tickets[0]['steps'].append(dict(status=p,actor=r,stamp=int(time.time())))
         else:
             require(k in allow[r].split(),403)
             if k in ['question','catalog','city','topic']:number(p,1 if k in ['catalog','city'] else 2)
             else:require(p==f.get(k,0)+1,409)
-        if k=='question':f['qversion']=f.get('qversion',1)+1
+        if k=='question':publish(d,p)
         f[k]=p
     else:
         require(v,404);s=v['state']
@@ -197,7 +220,11 @@ def apply(d,r,m):
             permit(r,1);require(s==0);v.update(alt=not v.get('alt'),reason=number(m.get('reason',0),1))
         elif op=='message':
             permit(r,0,1);require(s in (2,3))
-            chat=v.setdefault('chat',[]);require(len(chat)<120);chat.append([r,number(m['phrase'],3)])
+            chat=v.setdefault('chat',[]);require(len(chat)<120);phrase=m['phrase']
+            if type(phrase) is str:
+                require(0<len(phrase.strip())<=300 and phrase.isprintable())
+            else:number(phrase,3)
+            chat.append([r,phrase])
         elif op=='release':
             permit(r,1);require(s==3 and v.get('checked'))
             doc=m['docs'];require(type(doc) is list and 3 in doc and len(doc)<=4)
@@ -223,6 +250,13 @@ def apply(d,r,m):
     return v['uid'] if v else ''
 def project(d,r):
     out=json.loads(json.dumps(d))
+    contract=out['flow'].get('contract')
+    if contract and not contract['validFrom']<=day()<=contract['validUntil']:
+        out['flow']['enrolled']=0
+    if r==1:
+        out.pop('tickets',None)
+        for key in ('topic','ticket'):out['flow'].pop(key,None)
+    if r!=2:out.pop('versions',None)
     out['cases']=[x for x in out.get('cases',[]) if any(actor==r for actor,_ in routes[x['kind']])]
     for x in out['visits']:
         if r==2:
@@ -262,6 +296,53 @@ def fixture(key):
     d['example']=key
     return d
 
+class Adapter:
+    def __init__(self,operation,field,values,reply):
+        self.operation,self.field,self.values,self.reply=operation,field,values,reply
+
+    def execute(self,payload,outcome,previous,request_id,now):
+        require(type(payload) is dict and list(payload)==[self.field])
+        require(payload[self.field] in self.values)
+        require(outcome in ('pending','rejected','error','timeout','success'))
+        history=previous.get('history',[])
+        for event in history:
+            if event['id']==request_id:
+                require(event['request']==payload and event['status']==outcome,409)
+                return previous
+        require(len(history)<100,429)
+        response={'success':self.reply,'error':'UNAVAILABLE','timeout':'DEADLINE_EXCEEDED',
+                  'pending':'PROCESSING','rejected':'REFUSED'}[outcome]
+        event=dict(id=request_id,request=payload,status=outcome,stamp=now,response=response)
+        return dict(operation=self.operation,reference=previous.get('reference') or uid(),
+                    attempt=len(history)+1,history=history+[event],**event)
+
+adapters=[Adapter(op,key,values.split(','),ack) for op,key,values,ack in [
+ ('INDAMED','record','visit,correction','IMPORTED'),
+ ('HL7','message','ADT,ORU','AA'),
+ ('FHIR','resource','Patient,Encounter','201'),
+ ('ERezept','task','issue,revoke','SIGNED_DEMO'),
+ ('KIM','document','eAU,Arztbrief','DELIVERED_DEMO'),
+ ('eGK','proof','card,substitute','MATCH'),
+ ('KV','claim','EBM,revision','ACCEPTED'),
+ ('GOAE','invoice','consultation,followup','INVOICED'),
+ ('MeetOne','channel','video,audio','ROOM_READY'),
+ ('Identity','proof','id,manual','VERIFIED_DEMO'),
+ ('Payment','action','capture,refund','SETTLED_DEMO'),
+ ('Notification','channel','sms,email','SENT_DEMO'),
+ ('Pharmacy','route','pickup,shipping','RESERVED'),
+ ('Insurance','plan','basic,selective','ELIGIBLE'),
+ ('Assistance','session','assisted,private','READY'),
+ ('Labor','order','initial,repeat','RECEIVED'),
+ ('Region','region','BE,BB','COVERED'),
+ ('Storage','operation','backup,restore','CHECKED')]]
+
+def publish(d,question):
+    f=d['flow']
+    history=d.setdefault('versions',[])
+    if not history:history.append(dict(version=f.get('qversion',1),question=f.get('question',0)))
+    f.update(question=question,qversion=f.get('qversion',1)+1)
+    history.append(dict(version=f['qversion'],question=question,stamp=int(time.time())))
+
 class MockProvider:
     def dependencies(self,m):
         op=m['op']
@@ -273,11 +354,11 @@ class MockProvider:
         return {'handoff':[1,2,3],'payment':[8,11],'redeem':[13],'claim':[7],
                 'message':[9],'verify':[10],'book':[12]}.get(op,[])
 
-    def submit(self, service, outcome, previous):
+    def submit(self, service, outcome, previous,m):
         require(type(service) is int and 1<=service<=18)
-        require(outcome in ('pending','rejected','error','success'))
-        return dict(service=service,status=outcome,attempt=previous.get('attempt',0)+1,
-                    reference=previous.get('reference') or uid(),stamp=int(time.time()))
+        adapter=adapters[service-1]
+        payload=m.get('payload',{adapter.field:adapter.values[0]})
+        return adapter.execute(payload,outcome,previous,m.get('rid') or uid(),int(time.time()))
 
 provider=MockProvider()
 
@@ -305,6 +386,21 @@ def transact(c,token,m):
     now=int(time.time());op=m['op'];new=None
     require(isinstance(op,str))
     session=c.execute('select practice,role from sessions where token=? and expires>?',(digest(token),now)).fetchone()
+    if op in ('login','recover'):
+        require('exampleToken' not in m,403)
+        name=m['name'];secret=m['secret']
+        require(type(name) is str and type(secret) is str and 8<=len(secret)<=80)
+        account=c.execute('select a.practice,a.password,a.recovery from accounts a join practices p on p.id=a.practice where a.name=? and p.expires>?',(name,now)).fetchone()
+        require(account and secrets.compare_digest(account[2 if op=='recover' else 1],digest(secret)),403)
+        pid=account[0]
+        if op=='recover':
+            password=secrets.token_urlsafe(18);recovery=secrets.token_urlsafe(24)
+            c.execute('update accounts set password=?,recovery=? where name=?',(digest(password),digest(recovery),name))
+            c.execute('delete from sessions where practice=? and role=0',(pid,))
+            return dict(name=name,password=password,recovery=recovery),None
+        new=secrets.token_urlsafe(32)
+        c.execute('insert into sessions values(?,?,0,(select expires from practices where id=?))',(digest(new),pid,pid))
+        return dict(ok=True),new
     if op=='join':
         invite=digest(m['invite'])
         session=c.execute('select practice,role from invites where token=? and expires>?',(invite,now)).fetchone()
@@ -312,7 +408,7 @@ def transact(c,token,m):
     elif op=='start' and not session:
         for table in ('sessions','invites','practices'):
             c.execute('delete from '+table+' where expires<=?',(now,))
-        for table in ('events','receipts','codes','downloads'):
+        for table in ('events','receipts','codes','downloads','accounts'):
             c.execute('delete from '+table+' where practice not in(select id from practices)')
         require(c.execute("select count(*) from practices where instr(id,':')=0").fetchone()[0]<2000,429)
         session=(uid(),-1);new=secrets.token_urlsafe(32)
@@ -323,6 +419,63 @@ def transact(c,token,m):
     row=c.execute('select revision,body from practices where id=? and expires>?',(pid,now)).fetchone()
     require(row,401)
     rev,body=row;d=json.loads(body);role=number(m.get('role',0),2) if scope==-1 else scope
+    if op in ('start','poll'):
+        changed=False
+        for visit in d['visits']:
+            if visit.get('instant') and not visit.get('async') and visit['state']==0:
+                age=now-visit.get('created',now)
+                if age>=600:
+                    visit.update(state=5,timedOut=True)
+                    changed=True
+                elif age>=120 and not visit.get('rerouted'):
+                    visit.update(alt=not visit.get('alt'),rerouted=True)
+                    changed=True
+        if changed:
+            rev+=1
+            c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
+            c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,'queue',''))
+    if op=='provider':require(scope==-1,403)
+    if op in ('register','devices','removeDevice'):
+        permit(role,0)
+        require('example' not in d,403)
+        if op=='register':
+            require(scope==-1 and d['flow'].get('account')==2,403)
+            require(not c.execute('select 1 from accounts where practice=?',(pid,)).fetchone(),409)
+            name='Demo'+uid()[:12];password=secrets.token_urlsafe(18);recovery=secrets.token_urlsafe(24)
+            c.execute('insert into accounts values(?,?,?,?)',(pid,name,digest(password),digest(recovery)))
+            return dict(name=name,password=password,recovery=recovery),None
+        if op=='removeDevice':
+            require(scope==-1,403)
+            require(c.execute('delete from sessions where practice=? and role=0 and substr(token,1,16)=?',(pid,m['device'])).rowcount==1,404)
+        return dict(devices=[row[0] for row in c.execute('select substr(token,1,16) from sessions where practice=? and role=0 and expires>?',(pid,now))]),None
+    if op=='signal':
+        permit(role,0,1)
+        v=next((v for v in d['visits'] if v['uid']==m['uid']),None)
+        require(v and v['state']==3 and v.get('checked') and not v.get('async'),403)
+        require(d['flow'].get('interrupted')!=2 and d.get('jobs',{}).get('9',{}).get('status','success')=='success',409)
+        key=pid+':'+v['uid']
+        c.execute('delete from media where expires<=?',(now,))
+        action=m['action']
+        if action=='offer':
+            permit(role,1)
+            call=uid()
+            c.execute('insert or replace into media values(?,?,?,?,?)',(key,call,'','',now+1800))
+        else:
+            current=c.execute('select call,offer,answer from media where room=?',(key,)).fetchone()
+            if action=='poll':
+                return (dict(call=current[0],sdp=current[2 if role else 1]) if current else {}),None
+            require(current and current[0]==m['call'],409)
+            call=current[0]
+            if action=='leave':
+                c.execute('delete from media where room=?',(key,))
+                return {},None
+            permit(role,0)
+            require(action=='answer' and not current[2],409)
+        sdp=m['sdp']
+        require(type(sdp) is str and sdp.startswith('v=0') and len(sdp)<30000)
+        column='offer' if role else 'answer'
+        c.execute('update media set '+column+'=? where room=?',(sdp,key))
+        return dict(call=call),None
     if op=='logout':
         c.execute('delete from sessions where token=?',(digest(token),))
         return dict(closed=True),None
@@ -390,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             require(self.path=='/api' and self.headers.get('Origin')==os.environ['TP_ORIGIN'] and self.headers.get_content_type()=='application/json',403)
-            length=int(self.headers.get('Content-Length',0));require(0<length<=8192,413)
+            length=int(self.headers.get('Content-Length',0));require(0<length<=40000,413)
             cookie=SimpleCookie(self.headers.get('Cookie','')).get('__Host-tp')
             m=json.loads(self.rfile.read(length));require(type(m) is dict)
             with closing(sqlite3.connect(DB)) as c, c:
