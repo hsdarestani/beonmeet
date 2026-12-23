@@ -30,7 +30,7 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            echo "b2d2e4bcd478ab7224064c1ebfb42cd97e3a1c85b50d935ec13d6dada0a7038a  $src" | sha256sum -c -
+            echo "31a29b1ef16f3b2ec6fe4ea2c2b5a0494a022e8fd8ce2e09a97ff4dcd5fa5dfe  $src" | sha256sum -c -
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
@@ -75,9 +75,9 @@ jobs:
             install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/manifest.webmanifest" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
             sleep 2
-            curl -fsS https://$d/ | sha256sum | grep b2d2e4bcd478ab7224064c1ebfb42cd97e3a1c85b50d935ec13d6dada0a7038a
+            curl -fsS https://$d/ | sha256sum | grep 31a29b1ef16f3b2ec6fe4ea2c2b5a0494a022e8fd8ce2e09a97ff4dcd5fa5dfe
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep b2d2e4bcd478ab7224064c1ebfb42cd97e3a1c85b50d935ec13d6dada0a7038a
+        run: curl -fsS https://telepraxis.smarbiz.sbs/ | sha256sum | grep 31a29b1ef16f3b2ec6fe4ea2c2b5a0494a022e8fd8ce2e09a97ff4dcd5fa5dfe
       - name: Check public session
         run: |
           curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' https://telepraxis.smarbiz.sbs/api | grep -q '"owner": true'
@@ -87,3 +87,8 @@ jobs:
         run: |
           python -m pip install playwright
           python telepraxis/tests/public_check.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/views.py https://telepraxis.smarbiz.sbs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-screens
+          path: screens
