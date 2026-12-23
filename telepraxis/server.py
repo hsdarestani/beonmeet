@@ -14,6 +14,8 @@ def init():
     with closing(sqlite3.connect(DB)) as c:
         c.executescript("""
         pragma journal_mode=WAL;
+        create table if not exists codes(id text primary key,value text,expires integer,attempts integer,practice text);
+        create table if not exists downloads(practice text,visit text,stamp integer,role integer,document integer);
         create table if not exists practices(id text primary key,revision integer,body text,expires integer);
         create table if not exists sessions(token text primary key,practice text,role integer,expires integer);
         create table if not exists invites(token text primary key,practice text,role integer,expires integer);
@@ -32,10 +34,83 @@ def number(x,limit):
     require(type(x) is int and 0<=x<=limit)
     return x
 def permit(role,*allowed):require(role in allowed,403)
+# Roles: 0 patient, 1 physician, 2 practice operations.
+# Each tuple defines an ordered chain of decisions with a fixed set of choices.
+routes={
+ 'lab':[(1,3),(0,2),(1,3),(1,3)],
+ 'accessReview':[(1,3),(2,2),(2,2)],
+ 'coverage':[(0,3),(1,2)],
+ 'family':[(0,2),(2,2)],
+ 'benefits':[(2,3),(0,2),(2,2)],
+ 'consent':[(0,3),(2,3),(0,2)],
+ 'pharmacy':[(0,2),(1,3),(0,2)],
+ 'triageCase':[(0,3),(1,2)],
+ 'region':[(2,2),(1,2),(0,2)],
+ 'staffing':[(2,3),(1,2),(2,2)],
+ 'incidentCase':[(2,3),(2,3),(2,2)],
+ 'practice':[(2,2),(1,2),(2,2)],
+ 'connector':[(2,3),(2,2),(2,2)],
+ 'clinicInvite':[(1,2),(0,2)],
+ 'medicine':[(0,3),(1,3),(0,2)],
+ 'catalogue':[(2,3),(1,2),(2,2)]
+}
+def case_action(d,r,m):
+    k=m['kind'];require(k in routes)
+    rows=d.setdefault('cases',[])
+    cid=m.get('case')
+    if cid:
+        case=next((x for x in rows if x['id']==cid and x['kind']==k),None)
+        require(case and not case['closed'],409)
+    else:
+        require(len(rows)<150 and not any(x['kind']==k and not x['closed'] for x in rows),409)
+        case=dict(kind=k,id=uid(),steps=[],closed=False)
+    i=len(case['steps'])
+    actor,count=routes[k][i];permit(r,actor)
+    choice=number(m['choice'],count-1)
+    if not cid:rows.insert(0,case)
+    case['steps'].append(dict(choice=choice,at=int(time.time()),actor=r))
+    refused=(i,choice) in {'lab':[(1,1)],'family':[(1,1)],'benefits':[(1,1),(2,1)],'practice':[(1,1),(2,1)],'accessReview':[(1,1),(2,1)],'clinicInvite':[(1,1)],'catalogue':[(1,1),(2,1)],'region':[(1,1),(2,1)],'staffing':[(1,1),(2,1)],'coverage':[(1,1)],'pharmacy':[(2,1)],'medicine':[(1,2),(2,1)]}.get(k,[])
+    case['closed']=refused or len(case['steps'])==len(routes[k])
+    case['denied']=refused
+    choice0=case['steps'][0]['choice']
+    f=d['flow']
+    if case['closed']:
+        if k=='family':f['guardian']=0 if refused else 2
+        if k=='coverage':f['proof']=0 if refused else 2
+        if k=='accessReview':f['licence']=0 if refused else int(time.time())+86400
+        if k=='benefits':f['enrolled']=0 if refused else choice0+1
+        if k=='catalogue' and not refused:
+            f['question']=choice0
+            f['qversion']=f.get('qversion',1)+1
+        if k=='connector':f['connection'+str(choice0)]=1 if choice==0 else 0
+        if k=='incidentCase':f['interrupted']=0 if choice==0 else choice0+1
+    elif k=='incidentCase':f['interrupted']=choice0+1
+    return case['id']
+
+def calendar_action(d,m):
+    date=m['day'];require(date in [day(n) for n in range(1,8)])
+    start,end=number(m['start'],47),number(m['end'],48)
+    require(start<end and 0<end-start<=32)
+    values=['%02d:%02d'%divmod(360+t*15,60) for t in range(start,end)]
+    booked={v['time'] for v in d['visits'] if v['day']==date and v['state']<4}
+    existing=set(d.setdefault('schedule',{}).get(date,slots))
+    if m['mode']=='close':
+        require(not booked.intersection(values),409)
+        existing.difference_update(values)
+    else:
+        require(m['mode']=='open')
+        existing.update(values)
+    d['schedule'][date]=sorted(existing)
+
 def apply(d,r,m):
     op=m['op']; f=d['flow']; visits=d['visits']
     v=next((x for x in visits if x['uid']==m.get('uid')),None)
+    if op=='case':return case_action(d,r,m)
+    if op=='schedule':
+        permit(r,1,2);calendar_action(d,m);return ''
     if op=='book':
+        require(f.get('interrupted')!=1,409)
+        require(m['booking'].get('qversion',1)==f.get('qversion',1),409)
         permit(r,0)
         require(d['open'] and len(visits)<80,409)
         b=m['booking']
@@ -51,7 +126,7 @@ def apply(d,r,m):
             require(sum(1 for x in visits if x.get('instant') and x['state']<4)<8,409)
             a.update(day=day(),time='Schriftlich' if a['async'] else 'Sofort')
         else:
-            require(b['day'] in [day(n) for n in range(1,8)] and b['time'] in slots and b['time'] not in d['off'])
+            require(b['day'] in [day(n) for n in range(1,8)] and b['time'] in d.get('schedule',{}).get(b['day'],slots) and b['time'] not in d['off'])
             require(not any(x!=v and x['state']<4 and x['day']==b['day'] and x['time']==b['time'] for x in visits),409)
             a.update(day=b['day'],time=b['time'])
         if m.get('uid'):
@@ -67,7 +142,7 @@ def apply(d,r,m):
         permit(r,0);d['ins']=number(m['ins'],2)
     elif op=='setting':
         k=m['key']; p=number(m['value'],10)
-        allow=['account access proof guardian benefit reminder assist triage asyncRx privacy city topic','credentials mfa invite lab','group staff policy kv incident rota adapter retry question catalog connection0 connection1 connection2 connection3']
+        allow=['reminder asyncRx city topic','','staff incident retry question catalog connection0 connection1 connection2 connection3']
         if k=='ticket':
             require((r,f.get(k,0),p) in [(0,0,1),(2,1,2),(2,2,3),(0,3,0)],403)
         else:
@@ -78,12 +153,21 @@ def apply(d,r,m):
         f[k]=p
     else:
         require(v,404);s=v['state']
-        if op=='transition':
+        if op=='claim':
+            permit(r,2);require(s==4 and not v.get('revoked') and v.get('sent'))
+            stage=number(m['stage'],4)
+            require((v.get('claim',0),stage) in ((0,1),(1,2),(1,3),(3,1),(2,4)),409)
+            v['claim']=stage
+            v.setdefault('journal',[]).append([stage,int(time.time())])
+        elif op=='transition':
+            if m.get('target') in (1,3) and r==1:
+                require(f.get('licence',int(time.time())+1)>time.time(),403)
             t=number(m['target'],5)
             allowed=[{(0,5),(1,5),(1,2),(2,1)},{(0,1),(0,5),(2,3)},set()][r]
             if v.get('async') and r==1:allowed.add((1,3))
             require((s,t) in allowed,403)
             if t==3:
+                require(f.get('interrupted')!=2 or v.get('async'),409)
                 require(v.get('checked') or m.get('verified') is True)
                 v.update(checked=True,proof=number(m.get('proof',0),2))
             if t==1 and s==0 and v.get('instant'):
@@ -103,13 +187,13 @@ def apply(d,r,m):
             v.update(docs=sorted(set(number(i,3) for i in doc)),state=4,signed=True,version=1,sent=False)
         elif op=='revoke':
             permit(r,1);require(s==4 and not v.get('revoked') and v.get('signed'))
-            v.update(revoked=True,docs=[],sent=False)
+            v.update(revoked=True,docs=[],sent=False,claim=0)
         elif op in ['correct','handoff']:
             permit(r,1);require(s==4 and not v.get('revoked'))
             if op=='correct':
                 v.setdefault('history',[]).append([v.get('version',1),v.get('note',0)])
-                v.update(note=number(m['note'],2),version=v.get('version',1)+1,sent=False)
-            else:require(not v.get('sent'),409);v['sent']=True
+                v.update(note=number(m['note'],2),version=v.get('version',1)+1,sent=False,claim=0)
+            else:require(not v.get('sent') and f.get('interrupted')!=3,409);v['sent']=True
         elif op=='payment':
             p=number(m['value'],3)
             require(v['ins'] and (r,v.get('pay',0),p) in [(0,0,1),(0,1,2),(2,2,3)] and ((s==5)==(p!=1)),403)
@@ -121,18 +205,20 @@ def apply(d,r,m):
     return v['uid'] if v else ''
 def project(d,r):
     out=json.loads(json.dumps(d))
+    out['cases']=[x for x in out.get('cases',[]) if any(actor==r for actor,_ in routes[x['kind']])]
     for x in out['visits']:
         if r==2:
             for k in list(x):
-                if k not in 'uid day time state ins pay sent instant type'.split():del x[k]
+                if k not in 'uid day time state ins pay sent instant type claim journal revoked code'.split():del x[k]
         elif r==0:
-            for k in ['history','reason','proof','code']:x.pop(k,None)
+            for k in ['history','reason','proof','code','claim','journal']:x.pop(k,None)
         else:x.pop('pay',None)
     if r==2:out.pop('ins',None)
     else:out['events']=[]
     return out
 def transact(c,token,m):
     now=int(time.time());op=m['op'];new=None
+    require(isinstance(op,str))
     session=c.execute('select practice,role from sessions where token=? and expires>?',(digest(token),now)).fetchone()
     if op=='join':
         invite=digest(m['invite'])
@@ -141,17 +227,45 @@ def transact(c,token,m):
     elif op=='start' and not session:
         for table in ('sessions','invites','practices'):
             c.execute('delete from '+table+' where expires<=?',(now,))
-        for table in ('events','receipts'):
+        for table in ('events','receipts','codes','downloads'):
             c.execute('delete from '+table+' where practice not in(select id from practices)')
         require(c.execute('select count(*) from practices').fetchone()[0]<2000,429)
         session=(uid(),-1);new=secrets.token_urlsafe(32)
         c.execute('insert into practices values(?,?,?,?)',(session[0],0,json.dumps(fresh()),now+86400))
     require(session,401)
     pid,scope=session
-    if new:c.execute('insert into sessions values(?,?,?,?)',(digest(new),pid,scope,now+86400))
+    if new:c.execute('insert into sessions values(?,?,?,(select expires from practices where id=?))',(digest(new),pid,scope,pid))
     row=c.execute('select revision,body from practices where id=? and expires>?',(pid,now)).fetchone()
     require(row,401)
     rev,body=row;d=json.loads(body);role=number(m.get('role',0),2) if scope==-1 else scope
+    if op=='logout':
+        c.execute('delete from sessions where token=?',(digest(token),))
+        return dict(closed=True),None
+    if op=='document':
+        permit(role,0,1)
+        v=next((x for x in d['visits'] if x['uid']==m['uid']),None)
+        require(v and v['state']==4 and not v.get('revoked') and m['number'] in v['docs'] and m['version']==v.get('version',1),404)
+        c.execute('insert into downloads values(?,?,?,?,?)',(pid,v['uid'],now,role,m['number']))
+        return dict(uid=v['uid'],version=v.get('version',1),number=m['number']),None
+    if op in ('code','verifyCode'):
+        permit(role,0,1)
+        purpose=m['purpose']
+        require(purpose in (['account','access'] if role==0 else ['mfa']),403)
+        k=digest(token+purpose)
+        if op=='code':
+            code='%06d'%secrets.randbelow(1000000)
+            c.execute('insert or replace into codes values(?,?,?,?,?)',(k,digest(code),now+180,0,pid))
+            return dict(example=code),None
+        stored=c.execute('select value from codes where id=? and expires>? and attempts<5',(k,now)).fetchone()
+        if not stored:return dict(valid=False),None
+        if not secrets.compare_digest(stored[0],digest(str(m['code']))):
+            c.execute('update codes set attempts=attempts+1 where id=?',(k,))
+            return dict(valid=False),None
+        c.execute('delete from codes where id=?',(k,))
+        d['flow'][purpose]=2
+        c.execute('update practices set revision=revision+1,body=? where id=?',(json.dumps(d),pid))
+        c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev+1,now,role,purpose,''))
+        return dict(valid=True),None
     if op=='invite':
         require(scope==-1,403)
         k=secrets.token_urlsafe(32)
@@ -171,7 +285,7 @@ def transact(c,token,m):
                 vid=''
             else:vid=apply(d,role,m)
             rev+=1
-            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt')[op]]+d['events'])[:60]
+            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(case='Vorgang',claim='Abrechnung',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt')[op]]+d['events'])[:60]
             c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,op,vid))
             c.execute('insert into receipts values(?,?)',(pid,rid))
             c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
