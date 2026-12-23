@@ -166,6 +166,49 @@ def calendar_action(d,m):
 
 def apply(d,r,m,check=True):
     op=m['op']; f=d['flow']; visits=d['visits']
+    if op=='org':
+        action=m.get('action')
+        require(isinstance(action,str) and len(action)<=40)
+        org=d.setdefault('org',{})
+        admin_actions={'membership_grant','membership_revoke','retention_policy','incident','content','rota','metrics','tenant_verify','audit_export'}
+        doctor_actions={'credential_review','mfa_enroll','patient_invite','availability'}
+        patient_actions={'retention_request'}
+        if action in admin_actions: permit(r,2)
+        elif action in doctor_actions: permit(r,1,2)
+        elif action in patient_actions: permit(r,0)
+        else: raise Reject(422)
+        now=int(time.time())
+        if action=='membership_grant':
+            org.setdefault('memberships',{})[str(m.get('member','doctor'))]=dict(role=number(m.get('memberRole',1),2),status='active',at=now)
+        elif action=='membership_revoke':
+            member=str(m.get('member','doctor')); org.setdefault('memberships',{}).setdefault(member,{})['status']='revoked'
+        elif action=='tenant_verify':
+            org.update(verified=bool(m.get('verified',True)),name=str(m.get('name','Praxis am Park'))[:100])
+        elif action=='credential_review':
+            org.setdefault('credentials',[]).append(dict(scope=str(m.get('scope','Allgemeinmedizin'))[:80],kv=bool(m.get('kv',True)),status='verified' if m.get('approved',True) else 'rejected',at=now))
+        elif action=='mfa_enroll':
+            org['mfa']=dict(status='verified',method='synthetic-code',at=now)
+        elif action=='patient_invite':
+            org.setdefault('patientInvites',[]).append(dict(id=uid(),status='issued',patient=str(m.get('patient','synthetic'))[:80],at=now))
+        elif action=='retention_request':
+            req=dict(id=uid(),kind=str(m.get('kind','export'))[:20],status='queued' if m.get('kind')=='erase' else 'ready',retention='required' if m.get('kind')=='erase' else 'none',at=now)
+            org.setdefault('privacy',[]).append(req); f['privacyRequest']=req
+        elif action=='retention_policy':
+            days=number(m.get('days',3650),36500); require(days>=30); org['retention']=dict(days=days,immutable=True,at=now)
+        elif action=='incident':
+            status=str(m.get('status','contained')); require(status in ('open','contained','communicated','recovered'))
+            org['incident']=dict(status=status,summary=str(m.get('summary','Synthetic service event'))[:160],at=now)
+            f['interrupted']=0 if status=='recovered' else 1
+        elif action=='content':
+            org.setdefault('content',{}).update(language='de',claims=str(m.get('claims','Synthetic demo only'))[:240],regions=list(m.get('regions',['DE']))[:8],published=bool(m.get('published',True)),at=now)
+        elif action=='rota':
+            status=str(m.get('status','assigned')); require(status in ('assigned','escalated','covered','uncovered'))
+            org['rota']=dict(status=status,shift=str(m.get('shift','day'))[:20],slaMinutes=number(m.get('slaMinutes',30),1440),at=now)
+        elif action=='metrics':
+            org['metrics']=dict(open=sum(x.get('state',0)<4 for x in visits),completed=sum(x.get('state',0)==4 for x in visits),cancelled=sum(x.get('state',0)==5 for x in visits),at=now)
+        elif action=='audit_export':
+            org['auditExport']=dict(reference=uid(),at=now,records=len(d.get('events',[])))
+        return ''
     v=next((x for x in visits if x['uid']==m.get('uid')),None)
     if op=='attachment':
         permit(r,0)
@@ -182,10 +225,81 @@ def apply(d,r,m,check=True):
         jobs=d.setdefault('jobs',{})
         jobs[k]=provider.submit(m['service'],m['outcome'],jobs.get(k,{}),m)
         return ''
+    if op=='clinical':
+        action=m.get('action')
+        require(action in ('review','amend','dispatch','pharmacy','laboratory','assessment','adapter'),422)
+        if action in ('review','amend','dispatch','adapter'): permit(r,1,2)
+        else: permit(r,0,1)
+        now=int(time.time()); clinical=d.setdefault('clinical',[])
+        if action=='adapter':
+            require(r==2,403); service=number(m.get('service',18),18); require(service in (2,3,18),422)
+            jobs=d.setdefault('jobs',{}); jobs[str(service)]=provider.submit(service,m.get('outcome','success'),jobs.get(str(service),{}),m)
+            clinical.append(dict(action=action,service=service,status=jobs[str(service)]['status'],at=now,ref=jobs[str(service)]['reference'])); return ''
+        require(v and not v.get('revoked'),404)
+        if action=='review':
+            require(r==1 and v['state'] in (2,3,4) and v.get('checked'),403)
+            eligible=bool(v.get('ins') in (0,1,2) and v.get('consent'))
+            v['eligibility']=dict(eligible=eligible,route=('GKV' if v.get('ins')==0 else ('PKV' if v.get('ins')==1 else 'Selbstzahler')),checkedAt=now,reason='synthetische Regelprüfung')
+            clinical.append(dict(action=action,uid=v['uid'],eligible=eligible,at=now)); return v['uid']
+        if action=='amend':
+            require(r==1 and v['state']==4 and v.get('signed') and not v.get('redeemed'),409)
+            old=v.get('version',1);v.setdefault('history',[]).append(dict(version=old,note=v.get('note',0),at=now))
+            v['note']=number(m.get('note',v.get('note',0)),2);v['version']=old+1;v['sent']=False;v['claim']=0
+            v['signature']=dict(reference=uid(),at=now,version=v['version'])
+            clinical.append(dict(action=action,uid=v['uid'],fromVersion=old,toVersion=v['version'],at=now)); return v['uid']
+        if action=='dispatch':
+            require(r==1 and v['state']==4 and v.get('signed') and not v.get('revoked'),409)
+            service=number(m.get('service',1),18); status=m.get('status','success'); require(status in ('success','pending','rejected','error','timeout'),422)
+            job=provider.submit(service,status,d.setdefault('jobs',{}).get(str(service),{}),m); d['jobs'][str(service)]=job
+            v['dispatch']=dict(service=service,status=status,at=now,reference=job['reference'],attempt=job['attempt']); v['sent']=status=='success'; v['reconciliation']='confirmed' if status=='success' else 'action_required'
+            clinical.append(dict(action=action,uid=v['uid'],status=status,at=now,ref=job['reference']))
+            if status!='success': require(False,{'pending':425,'rejected':424,'error':502,'timeout':504}[status])
+            return v['uid']
+        if action=='pharmacy':
+            require(r==0 and v['state']==4 and v.get('signed') and not v.get('revoked'),403); require(m.get('consent') is True and m.get('route') in (0,1),409)
+            v['fulfillment']=dict(ref=uid(),route=m['route'],state=0,accepted=now,events=[[0,now]],version=v.get('version',1)); v['redeemed']=True; v['route']=m['route']; clinical.append(dict(action=action,uid=v['uid'],route=m['route'],at=now)); return v['uid']
+        if action=='laboratory':
+            require(v['state'] in (1,2,3,4),409)
+            if r==0: require(m.get('consent') is True,409)
+            if r==1 and v['state']>=2: require(v.get('checked') is True,403)
+            status=m.get('status','ordered'); require(status in ('ordered','received','rejected'),422)
+            v.setdefault('laboratory',[]).append(dict(status=status,order=uid(),at=now,result=m.get('result','synthetic result'))); clinical.append(dict(action=action,uid=v['uid'],status=status,at=now)); return v['uid']
+        if action=='assessment':
+            require(v.get('async') and v['state'] in (0,1,2,3),409)
+            if r==0: require(m.get('consent') is True,409)
+            v['assessment']=dict(status=m.get('status','pending'),at=now,decision=m.get('decision','physician review')); clinical.append(dict(action=action,uid=v['uid'],status=v['assessment']['status'],at=now)); return v['uid']
     if check and d.get('example'):
         for service in provider.dependencies(m):
             status=d.get('jobs',{}).get(str(service),{}).get('status','success')
             require(status=='success',{'pending':425,'rejected':424,'error':502}.get(status,422))
+    if op=='finance':
+            action=m.get('action')
+            require(action in ('price','eligibility','contract','reconcile','dispute','settlement'),422)
+            permit(r,0,1,2)
+            fin=d.setdefault('finance',{'prices':{'0':0,'1':2400,'2':0,'3':3500},'eligibility':{},'contracts':[],'ledger':[],'disputes':[],'settlements':[]})
+            if action=='price':
+                route=number(m.get('route',d.get('ins',0)),2); service=number(m.get('service',0),3)
+                amount={0:0,1:2400,2:0,3:3500}[service if service else route]
+                fin['prices'][str(route)]=amount; fin['ledger'].append(dict(action='price',route=route,amount=amount,at=int(time.time()),actor=r))
+            elif action=='eligibility':
+                route=number(m.get('route',d.get('ins',0)),2); eligible=bool(m.get('eligible',route in (0,1)))
+                effective=m.get('effective',day()); require(type(effective) is str and len(effective)==10,422)
+                fin['eligibility'][str(route)]={'eligible':eligible,'effective':effective,'reason':m.get('reason','synthetic check'),'at':int(time.time()),'actor':r}
+            elif action=='contract':
+                permit(r,2);start,end=m.get('validFrom',day()),m.get('validUntil',day(30))
+                require(type(start) is str and type(end) is str and len(start)==10 and len(end)==10 and start<=end,422)
+                fin['contracts'].append({'id':uid(),'name':m.get('name','Selektivvertrag Demo'),'validFrom':start,'validUntil':end,'status':m.get('status','approved'),'at':int(time.time()),'actor':r})
+            elif action=='reconcile':
+                permit(r,2);uidv=m.get('uid');visit=next((x for x in d['visits'] if x.get('uid')==uidv),None);require(visit is not None,404)
+                status=m.get('status','matched');require(status in ('matched','mismatch','reversed'),422)
+                visit['reconciliation']={'status':status,'reference':m.get('reference',visit.get('invoice',uid())),'at':int(time.time())}
+                fin['ledger'].append({'action':'reconcile','uid':uidv,'status':status,'at':int(time.time()),'actor':r})
+            elif action=='dispute':
+                permit(r,0,2);fin['disputes'].append({'id':uid(),'uid':m.get('uid'),'reason':str(m.get('reason','Prüfung angefordert'))[:240],'status':'open','at':int(time.time()),'actor':r})
+            elif action=='settlement':
+                permit(r,1,2);total=sum(x.get('cents',0) for x in fin['ledger'] if x.get('action')=='payment')
+                fin['settlements'].append({'id':uid(),'total':total,'status':'reconciled','at':int(time.time()),'actor':r,'entries':len(fin['ledger'])})
+            return ''
     if op=='case':return case_action(d,r,m)
     if op=='schedule':
         permit(r,1,2);calendar_action(d,m);return ''
@@ -288,6 +402,10 @@ def apply(d,r,m,check=True):
                 require(f.get('interrupted')!=2 or v.get('async'),409)
                 require(v.get('checked') or m.get('verified') is True)
                 v.update(checked=True,proof=number(m.get('proof',0),2))
+            if t==1 and s==0:
+                require(f.get('licence',int(time.time())+1)>time.time(),403)
+                require(v.get('spec',0) in (0,1,2),409)
+                v['assignedAt']=int(time.time())
             if t==1 and s==0 and v.get('instant'):
                 require(not any(x.get('instant') and x['state']==0 and x['spec']==v['spec'] and (x['created'],x.get('sequence',0))<(v['created'],v.get('sequence',0)) for x in visits),409)
             v['state']=t
@@ -295,7 +413,8 @@ def apply(d,r,m,check=True):
         elif op=='verify':
             permit(r,1);require(s in [0,1,2]);v['checked']=True
         elif op=='requeue':
-            permit(r,1);require(s==0);v.update(alt=not v.get('alt'),reason=number(m.get('reason',0),1))
+            permit(r,1);require(s==0);v.update(alt=not v.get('alt'),reason=number(m.get('reason',0),1),assignedAt=int(time.time()))
+            v.setdefault('assignmentHistory',[]).append(dict(clinician='Dr. Paul Hahn' if v.get('alt') else doctor,reason=v.get('reason',0),at=int(time.time())))
         elif op=='message':
             permit(r,0,1);require(s in (2,3))
             chat=v.setdefault('chat',[]);require(len(chat)<120);phrase=m['phrase']
@@ -309,7 +428,7 @@ def apply(d,r,m,check=True):
             v.update({k:number(m.get(k,0),n) for k,n in dict(note=2,plan=2,finding=2,code=1,rx=2,leave=2,referral=2).items()})
             require(f.get('licence',int(time.time())+1)>time.time(),403)
             v.setdefault('timeline',[]).append([4,int(time.time())])
-            v.update(docs=sorted(set(number(i,3) for i in doc)),state=4,signed=True,version=1,sent=False)
+            v.update(docs=sorted(set(number(i,3) for i in doc)),state=4,signed=True,version=1,sent=False,clinicalStatus='signed',reconciliation='pending')
         elif op=='revoke':
             permit(r,1);require(s==4 and not v.get('revoked') and v.get('signed'))
             if v.get('fulfillment') and v['fulfillment']['state']<2:
@@ -322,7 +441,7 @@ def apply(d,r,m,check=True):
                 require(not v.get('redeemed'),409)
                 v.setdefault('history',[]).append([v.get('version',1),v.get('note',0)])
                 v.update(note=number(m['note'],2),version=v.get('version',1)+1,sent=False,claim=0)
-            else:require(not v.get('sent') and f.get('interrupted')!=3,409);v['sent']=True
+            else:require(not v.get('sent') and f.get('interrupted')!=3,409);v['sent']=True;v['reconciliation']='confirmed'
         elif op=='payment':
             p=number(m['value'],3)
             require(v['ins'] and (r,v.get('pay',0),p) in [(0,0,1),(0,1,2),(2,2,3)] and ((s==5)==(p!=1)),403)
@@ -378,14 +497,24 @@ def project(d,r):
             for k in ['history','reason','proof','code','claim','journal']:x.pop(k,None)
         else:
             for field in ('pay','invoice','entries'):x.pop(field,None)
+    if 'finance' in out:
+        if r==0: out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','disputes')}
+        elif r==1: out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','settlements')}
     if r!=0:
         out['flow'].pop('attachment',None)
         for key in ('contact','aliases','identifier','primaryId'):out.pop(key,None)
     if r==2:
+        out['org']=json.loads(json.dumps(d.get('org',{})))
         out.pop('ins',None)
         out.pop('dependent',None)
         out['flow'].pop('evidence',None)
     else:out['events']=[]
+    # Partner and clinical transaction history is synthetic and role-scoped.
+    if r==0:
+        out['clinical']=[{k:x[k] for k in ('action','status','eligible','route','at') if k in x}
+                         for x in out.get('clinical',[])]
+    elif r==1:
+        out['clinical']=[x for x in out.get('clinical',[]) if x.get('action')!='adapter']
     return out
 
 FEATURES={f'{prefix}{i:02}' for prefix,count in zip('PDAX',(31,17,13,8)) for i in range(1,count+1)}
@@ -514,6 +643,7 @@ def dispatch(c,pid,d,role,m,now):
     service_ids=provider.dependencies(m)
     if m['op']=='payment' and m['value']==2:service_ids=[]
     if m['op']=='transition' and m['target']==3:service_ids=[9,10]
+    if m['op']=='finance':service_ids=[7,8,14]
     if m['op']=='case' and m['kind']=='clinicInvite':service_ids=[12]
     if m['op']=='release' and 2 in m['docs']:service_ids.append(3)
     if m['op'] in ('correct','revoke'):
@@ -550,9 +680,10 @@ def transact(c,token,m):
         require('exampleToken' not in m,403)
         name=m['name'];secret=m['secret']
         require(type(name) is str and type(secret) is str and 8<=len(secret)<=80)
-        account=c.execute('select a.practice,a.password,a.recovery from accounts a join practices p on p.id=a.practice where a.name=? and p.expires>?',(name,now)).fetchone()
+        account=c.execute('select a.practice,a.password,a.recovery,p.expires from accounts a join practices p on p.id=a.practice where a.name=?',(name,)).fetchone()
         require(account and secrets.compare_digest(account[2 if op=='recover' else 1],digest(secret)),403)
         pid=account[0]
+        if account[3] <= now:c.execute('update practices set expires=? where id=?',(now+86400,pid))
         if op=='recover':
             password=secrets.token_urlsafe(18);recovery=secrets.token_urlsafe(24)
             c.execute('update accounts set password=?,recovery=? where name=?',(digest(password),digest(recovery),name))
@@ -639,6 +770,7 @@ def transact(c,token,m):
         if role==0 and v and v.get('child'):require(d['flow'].get('guardian')==2,403)
         require(v and v['state']==3 and v.get('checked') and not v.get('async'),403)
         require(d['flow'].get('interrupted')!=2 and d.get('jobs',{}).get('9',{}).get('status','success')=='success',409)
+        if m.get('audioOnly'):require(d['flow'].get('audioPolicy',1)==1,403)
         key=pid+':'+v['uid']
         c.execute('delete from media where expires<=?',(now,))
         action=m['action']
@@ -744,7 +876,7 @@ def transact(c,token,m):
                 c.execute('delete from sessions where practice=? and role=3',(pid,))
                 c.execute('delete from invites where practice=? and role=3',(pid,))
             rev+=1
-            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt')[op]]+d['events'])[:60]
+            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',finance='Finanzvorgang',clinical='Klinischer Vorgang',org='Organisation',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt')[op]]+d['events'])[:60]
             c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,op,vid))
             c.execute('insert into receipts values(?,?)',(pid,rid))
             c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
