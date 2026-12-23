@@ -16,9 +16,13 @@ jobs:
           password: ${{ secrets.PASS }}
           script: |
             set -eu
-            df -h /
-            systemctl is-active nginx || true
-            systemctl is-active caddy || true
-            ls /etc/nginx/sites-enabled/ || true
-            ls /etc/letsencrypt/live/ || true
-            test ! -e /var/www/telepraxis
+            d=telepraxis.smarbiz.sbs
+            root=/var/www/telepraxis
+            cfg=/etc/nginx/sites-available/$d
+            test ! -e "$cfg"
+            command -v certbot
+            install -d "$root"
+            echo "server { listen 80; server_name $d; root $root; location / { return 404; } location ^~ /.well-known/acme-challenge/ { try_files \$uri =404; } }" > "$cfg"
+            ln -s "$cfg" /etc/nginx/sites-enabled/
+            nginx -t && systemctl reload nginx
+            certbot certonly --webroot -w "$root" -d "$d" --non-interactive --keep-until-expiring
