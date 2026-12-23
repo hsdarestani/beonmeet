@@ -1,0 +1,24 @@
+name: Telepraxis static site
+on:
+  push:
+    branches: [telepraxis-static]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          script: |
+            set -eu
+            df -h /
+            systemctl is-active nginx || true
+            systemctl is-active caddy || true
+            ls /etc/nginx/sites-enabled/ || true
+            ls /etc/letsencrypt/live/ || true
+            test ! -e /var/www/telepraxis
