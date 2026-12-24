@@ -31,7 +31,7 @@ jobs:
             flock -w 180 9
             echo SHARED_DEPLOY_LOCK_ACQUIRED
             python3 - <<'PY'
-            import datetime, fcntl, hashlib, importlib.util, json, os, pathlib, re, subprocess, time
+            import contextlib, datetime, fcntl, hashlib, importlib.util, json, os, pathlib, re, subprocess, time
             root=pathlib.Path('/opt/beonmeet')
             audit=root/('.queue-probe-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
             audit.mkdir(mode=0o700)
@@ -47,14 +47,16 @@ jobs:
                 print('DOCKER_PREREQUISITE',obj,subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode)
             cfg=m.config()
             state=pathlib.Path(cfg.get('WORKER_AUTH_STATE_FILE') or (cfg.get('BEONMEET_DATA_DIR') or str(root/'data'))+'/worker-auth-readiness.json')
-            port=9126
-            with state.with_name(f'worker-auth-{port}.lock').open('rb') as lock:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                cap=m.capacity(port)
-                assert int(cap['runningJobs'])==0,'lane busy'
+            ports=list(m.PORTS)
+            with contextlib.ExitStack() as stack:
+                for port in ports:
+                    lock=stack.enter_context(state.with_name(f'worker-auth-{port}.lock').open('rb'))
+                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    cap=m.capacity(port)
+                    assert int(cap['runningJobs'])==0,'lane busy'
                 started=time.monotonic()
                 try:
-                    r=m.run_node(m.PROBE,[port])
+                    r=m.run_node(m.PROBE,ports)
                     (audit/'stdout').write_text(r.stdout);(audit/'stderr').write_text(r.stderr)
                     print('PROBE_RETURN',r.returncode,'seconds',round(time.monotonic()-started),'stdout_bytes',len(r.stdout),'stderr_bytes',len(r.stderr))
                     signatures=['AUTH_MONITOR_FAILED','Cannot find module','no such file','permission denied','OOM','network','Invalid lane','Error response from daemon','not found','failed to create','SyntaxError','ReferenceError','TypeError']
