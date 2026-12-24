@@ -1,0 +1,89 @@
+name: BeOnMeet P0 queue evidence (read-only)
+on:
+  push:
+    branches: [ops/recording-queue-p0-20261224]
+    paths: [.github/workflows/ops-queue-p0-evidence.yml]
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Preserve protected evidence and emit only sanitized diagnostics
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 3m
+          script: |
+            set -eu
+            umask 077
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) exit 1 ;; esac
+            cd /opt/beonmeet
+            stamp=$(date -u +%Y%m%dT%H%M%SZ)
+            audit="/opt/beonmeet/.queue-incident-$stamp"
+            mkdir -m 700 "$audit"
+            export AUDIT="$audit"
+            journalctl -u beonmeet-controller -u beonmeet-auth-watch.service -u beonmeet-auth-watch.timer --since '2026-12-24 00:00:00 UTC' --no-pager > "$audit/journal.log"
+            systemctl show beonmeet-controller beonmeet-auth-watch.timer beonmeet-auth-watch.service -p Id -p ActiveState -p SubState -p Result -p ActiveEnterTimestamp -p ExecMainStartTimestamp -p LastTriggerUSec > "$audit/services.txt"
+            cat "$audit/services.txt"
+            sha256sum app/main.py scripts/worker_auth_monitor.py
+            python3 - <<'PY'
+            import collections, datetime, hashlib, json, os, pathlib, sqlite3, urllib.request
+            root=pathlib.Path('/opt/beonmeet')
+            audit=pathlib.Path(os.environ['AUDIT'])
+            settings=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line and not line.startswith('#'))
+            data=pathlib.Path(settings.get('BEONMEET_DATA_DIR',str(root/'data')))
+            target='78acee6ba8bb79c7b5131c6b63ab816807a43ca1429334c54fef79988cfcdc88'
+            def match(x): return hashlib.sha256(str(x).encode()).hexdigest()==target
+            def get(url):
+                with urllib.request.urlopen(url,timeout=8) as r: return json.load(r)
+            h=get('http://127.0.0.1:8109/health')
+            (audit/'health.json').write_text(json.dumps(h))
+            print('HEALTH', {k:h.get(k) for k in ('ok','healthy_free_workers','authenticated_free_workers','premium_queue','free_queue','active_recording_jobs','failed_recording_jobs','pending_delivery_jobs')})
+            p=pathlib.Path(settings.get('WORKER_AUTH_STATE_FILE',str(data/'worker-auth-readiness.json')))
+            if p.exists():
+                raw=p.read_text();(audit/'auth.json').write_text(raw)
+                for url,row in json.loads(raw).get('workers',{}).items():
+                    try:
+                        cap=get(url+'/capacity');cap=cap.get('data') or cap
+                        counts={k:cap.get(k) for k in ('runningJobs','availableSlots')}
+                    except Exception as e: counts={'error':type(e).__name__}
+                    print('LANE',url.rsplit(':',1)[-1],{k:row.get(k) for k in ('status','verdict','reason','checked_at','last_verified_at','ready')},counts)
+            raw=(data/'state.json').read_text()
+            (audit/'state.json').write_text(raw)
+            st=json.loads(raw)
+            q=st.get('join_queue',[])
+            print('QUEUE',len(q),'states',dict(collections.Counter(str(x.get('status')) for x in st.get('launched_events',{}).values())))
+            print('TARGET_QUEUED',any(match(x.get('event_id')) for x in q))
+            for x in q:
+                if match(x.get('event_id')): print('TARGET_QUEUE_TIMES',x.get('queued_at'),(x.get('event') or {}).get('end'))
+            for field in ('launched_events','failed_recordings','completed_deliveries','pending_deliveries'):
+                rows=st.get(field,{})
+                print('TARGET_STATE',field,any(match(k) for k in rows))
+            dbp=pathlib.Path(settings.get('BEONMEET_DB_PATH',str(data/'beonmeet.db')))
+            if dbp.is_file():
+                src=sqlite3.connect(dbp.as_uri()+'?mode=ro',uri=True)
+                dest=sqlite3.connect(str(audit/'ledger.db'));src.backup(dest);src.close()
+                dest.row_factory=sqlite3.Row
+                events=[r for r in dest.execute("SELECT * FROM user_activity WHERE created_at >= '2026-12-24'") if match(r['job_id'])]
+                print('TARGET_ACTIVITY',[(r['kind'],r['created_at']) for r in events])
+                if events:
+                    uid=events[0]['telegram_id']; timestamp=events[0]['created_at']
+                    receipts=dest.execute("SELECT count(*) FROM recordings WHERE telegram_id=? AND created_at>=?",(uid,timestamp)).fetchone()[0]
+                    debit=dest.execute("SELECT count(*) FROM credit_entries WHERE telegram_id=? AND kind='recording' AND created_at>=?",(uid,timestamp)).fetchone()[0]
+                    print('TARGET_OWNER_POST_REQUEST_RECEIPTS',receipts,'DEBITS',debit)
+                    print('TARGET_OWNER_HAS_15H_PURCHASE',bool(dest.execute("SELECT 1 FROM credit_entries WHERE telegram_id=? AND kind='purchase' AND seconds_delta=54000",(uid,)).fetchone()))
+                dest.close()
+            logs=(audit/'journal.log').read_text(errors='replace').splitlines()
+            for pattern in ('AUTH_WATCH_FATAL','AUTH_WATCH_DEPLOY_LOCK_BUSY_SKIP','queue loop error','meeting dispatch error','meeting capacity check error'):
+                print('LOG_COUNT',pattern,sum(pattern in x for x in logs))
+            print('EVIDENCE_PRESERVED_ON_HOST',audit.name)
+            PY
