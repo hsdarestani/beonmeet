@@ -31,12 +31,17 @@ def get(port, endpoint):
     return result.get("data") or result
 
 
-def ensure_idle():
+def ensure_idle(allow_queue=False):
     health = get(8109, "health")
     if not health.get("ok") or not health.get("auth_guard_enabled"):
         raise RuntimeError("Current controller or auth guard is unhealthy")
-    if any(health.get(key) for key in ("free_queue", "premium_queue", "active_delivery_jobs", "pending_delivery_jobs")):
-        raise RuntimeError("Controller has queued work or an active delivery")
+    keys = ("active_recording_jobs", "active_delivery_jobs", "pending_delivery_jobs")
+    if not allow_queue:
+        keys += ("free_queue", "premium_queue")
+    if any(health.get(key) for key in keys):
+        raise RuntimeError("Controller has active work or an active delivery")
+    if allow_queue and health.get("authenticated_free_workers"):
+        raise RuntimeError("P0 queued deployment requires all recorder eligibility held")
     if any(int(get(port, "capacity")["runningJobs"]) for port in PORTS):
         raise RuntimeError("A recorder is busy")
 
@@ -54,8 +59,8 @@ def atomic_copy(source, destination):
         temporary.unlink(missing_ok=True)
 
 
-def stage(release, directory):
-    for filename in FILES:
+def stage(release, directory, files=FILES, base_release=BASE_RELEASE):
+    for filename in files:
         live = ROOT / filename
         saved = directory / (Path(filename).name + ".before")
         staged = directory / Path(filename).name
@@ -66,7 +71,7 @@ def stage(release, directory):
         if filename.startswith("app/"):
             previous = directory / (live.name + ".base")
             changed = directory / (live.name + ".proposed")
-            previous.write_bytes(run("git", "show", f"{BASE_RELEASE}:{filename}"))
+            previous.write_bytes(run("git", "show", f"{base_release}:{filename}"))
             changed.write_bytes(proposed)
             result = subprocess.run(["git", "merge-file", "-p", str(saved), str(previous), str(changed)],
                                     check=False, capture_output=True, timeout=20)
@@ -101,23 +106,26 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("release")
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--queue-deadline-only", action="store_true")
     args = parser.parse_args()
     if run("git", "rev-parse", args.release).decode().strip() != args.release:
         raise RuntimeError("Expected a pinned release SHA")
+    files = ("app/main.py",) if args.queue_deadline_only else FILES
+    base_release = "57126953f490c88e91be301d9c7ff33a5738ab87" if args.queue_deadline_only else BASE_RELEASE
     with tempfile.TemporaryDirectory(prefix=".recording-reliability-stage-", dir=ROOT) as path:
         staging = Path(path)
-        stage(args.release, staging)
+        stage(args.release, staging, files, base_release)
         if args.stage_only:
             return
 
-        ensure_idle()
+        ensure_idle(allow_queue=args.queue_deadline_only)
         backup = Path(tempfile.mkdtemp(prefix=".recording-reliability-backup-", dir=ROOT))
         settings = dict(line.split("=", 1) for line in (ROOT / ".env").read_text().splitlines()
                         if "=" in line and not line.startswith("#"))
         readiness = Path(settings.get("WORKER_AUTH_STATE_FILE") or str(ROOT / "data/worker-auth-readiness.json"))
         if not readiness.resolve().is_relative_to(ROOT / "data"):
             raise RuntimeError("Unexpected production readiness location")
-        for file in [*FILES, str(readiness.relative_to(ROOT)), "data/state.json"]:
+        for file in [*files, str(readiness.relative_to(ROOT)), "data/state.json"]:
             src = ROOT / file
             dst = backup / src.name
             shutil.copy2(src, dst)
@@ -134,8 +142,8 @@ def main():
             os.chown(hold, readiness.stat().st_uid, readiness.stat().st_gid)
             atomic_copy(hold, readiness)
             time.sleep(34)
-            ensure_idle()
-            for filename in FILES:
+            ensure_idle(allow_queue=args.queue_deadline_only)
+            for filename in files:
                 atomic_copy(staging / Path(filename).name, ROOT / filename)
             controller_changed = True
             run("systemctl", "restart", SERVICE)
@@ -147,7 +155,7 @@ def main():
                 if exc.code != 401:
                     raise
         except Exception:
-            for filename in FILES:
+            for filename in files:
                 atomic_copy(backup / Path(filename).name, ROOT / filename)
             if controller_changed:
                 run("systemctl", "restart", SERVICE)
