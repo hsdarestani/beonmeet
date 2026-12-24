@@ -871,6 +871,48 @@ async def _paid_recording_allowed(
     return False
 
 
+def queue_request_expired(item: dict[str, Any], now: datetime) -> bool:
+    """Fail closed for immediate requests with missing or stale timestamps."""
+    event = item.get("event") or {}
+    event_id = str(item.get("event_id") or event.get("id") or "")
+    if event_id.startswith("manual-"):
+        try:
+            seconds = max(60, min(1800, int(os.environ.get("IMMEDIATE_QUEUE_MAX_WAIT_SECONDS", "300"))))
+        except ValueError:
+            seconds = 300
+        try:
+            queued = isoparse(str(item.get("queued_at") or ""))
+            start = event_start(event)
+            origin = min(queued, start) if start else queued
+            if origin.tzinfo is None or now >= origin + timedelta(seconds=seconds):
+                return True
+        except (ValueError, TypeError, OverflowError):
+            return True
+    end = event_end(event)
+    return bool(end and now >= end.astimezone(timezone.utc))
+
+
+async def expire_queue_request(item: dict[str, Any], now: datetime) -> bool:
+    """Call under queue_mutation_lock; never fail work that already has an owner."""
+    event_id = str(item.get("event_id") or "")
+    if not event_id or not _is_queued(event_id) or not queue_request_expired(item, now):
+        return False
+    state["join_queue"] = [q for q in state.get("join_queue", []) if str(q.get("event_id") or "") != event_id]
+    owner = state.get("launched_events", {}).get(event_id)
+    if not owner and event_id not in state.get("completed_deliveries", {}) and event_id not in state.get("pending_deliveries", {}):
+        chat_id = str((item.get("req") or {}).get("chat_id") or "")
+        state.setdefault("failed_recordings", {}).setdefault(event_id, {
+            "chat_id": chat_id, "meeting_link": item.get("meet_url"),
+            "failed_at": now.isoformat(), "reason": "queue_expired",
+        })
+        await save_state()
+        # The failure notification loop retries after a Telegram outage.
+        await activity(chat_id, "expired", "queue_expired", item.get("meet_url"), event_id, f"job:{event_id}:expired")
+    else:
+        await save_state()
+    return True
+
+
 async def enqueue_meeting(
     event: dict[str, Any],
     req: dict[str, Any],
@@ -1199,6 +1241,7 @@ async def worker_health_loop() -> None:
 
 async def queue_loop() -> None:
     while True:
+        globals()["queue_dispatcher_heartbeat"] = time.time()
         try:
             # A remote worker claim is a short lease. If a worker disappears before
             # acknowledging the job, put it safely back in the queue.
@@ -1245,16 +1288,9 @@ async def queue_loop() -> None:
                         await save_state()
                         continue
 
-                    end = event_end(event)
-                    if end and datetime.now(timezone.utc) > end.astimezone(timezone.utc) + timedelta(minutes=5):
-                        state["join_queue"] = [
-                            q for q in state.get("join_queue", [])
-                            if str(q.get("event_id") or "") != event_id
-                        ]
-                        await save_state()
-                        await activity(chat_id, "expired", "queue_expired", meet_url, event_id, f"job:{event_id}:expired")
-                        await tg_text(chat_id, t(chat_id, "queue_expired"))
-                        continue
+                    async with queue_mutation_lock:
+                        if await expire_queue_request(item, datetime.now(timezone.utc)):
+                            continue
 
                     if ((premium and not await _paid_recording_allowed(chat_id, event_id=event_id))
                             or (not premium and not await _free_recording_allowed(
@@ -1271,6 +1307,8 @@ async def queue_loop() -> None:
                     # pick the same meeting at exactly the same moment.
                     async with queue_mutation_lock:
                         if event_id and not _is_queued(event_id):
+                            continue
+                        if await expire_queue_request(item, datetime.now(timezone.utc)):
                             continue
                         launched, busy, pool_name = await _dispatch_meeting(
                             event, req, meet_url, premium
@@ -1364,7 +1402,8 @@ async def reconcile_recordings_loop() -> None:
                 failure["notify_attempts"] = int(failure.get("notify_attempts") or 0) + 1
                 try:
                     chat_id = failure["chat_id"]
-                    await tg_text(chat_id, recording_message(t(chat_id, "recording_failed"), failure.get("meeting_link"), eid))
+                    notice = "queue_expired" if failure.get("reason") == "queue_expired" else "recording_failed"
+                    await asyncio.wait_for(tg_text(chat_id, recording_message(t(chat_id, notice), failure.get("meeting_link"), eid)), timeout=20)
                     failure["notified"] = True
                 except Exception as exc:
                     print(f"recording failure notice job={eid} error={type(exc).__name__}", flush=True)
@@ -2883,6 +2922,8 @@ async def remote_worker_claim(
             event_id = str(item.get("event_id") or "")
             if not event_id or not _is_queued(event_id):
                 continue
+            if await expire_queue_request(item, datetime.now(timezone.utc)):
+                continue
             req = item.get("req") or {}
             chat_id = str(req.get("chat_id") or "")
             if ((premium and not await _paid_recording_allowed(chat_id, event_id=event_id, notify=False))
@@ -3301,6 +3342,22 @@ async def recover_premium_download_status(token: str) -> dict[str, Any]:
     }
 
 
+def queue_health_snapshot() -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    ages = []
+    for item in state.get("join_queue", []):
+        try:
+            ages.append(max(0, int((now - isoparse(item["queued_at"])).total_seconds())))
+        except (KeyError, ValueError, TypeError):
+            continue
+    beat = globals().get("queue_dispatcher_heartbeat")
+    return {
+        "oldest_queue_seconds": max(ages, default=0),
+        "queue_dispatcher_heartbeat_age_seconds": max(0, int(time.time() - beat)) if beat else None,
+        "queue_expired_requests": sum(job.get("reason") == "queue_expired" for job in state.get("failed_recordings", {}).values()),
+    }
+
+
 def recorder_auth_snapshot() -> list[dict[str, Any]]:
     now = datetime.now(timezone.utc).timestamp()
     try:
@@ -3333,7 +3390,24 @@ async def recorder_owner_alert_loop() -> None:
             if ADMINUSER and WORKER_AUTH_GUARD_ENABLED:
                 alerts = state.setdefault("recorder_owner_alerts", {})
                 now = datetime.now(timezone.utc).timestamp()
-                for row in recorder_auth_snapshot():
+                lanes = recorder_auth_snapshot()
+                qh = queue_health_snapshot()
+                conditions = {
+                    "no_ready_lanes": not any(_recorder_auth_ready(url) for url in set(FREE_WORKER_URLS + PREMIUM_WORKER_URLS)),
+                    "queue_delay": qh["oldest_queue_seconds"] >= 120,
+                    "dispatcher_stale": qh["queue_dispatcher_heartbeat_age_seconds"] is None or qh["queue_dispatcher_heartbeat_age_seconds"] >= 120,
+                }
+                for name, unhealthy in conditions.items():
+                    key = "queue-alert:" + name
+                    if not unhealthy:
+                        if alerts.pop(key, None) is not None:
+                            await save_state()
+                        continue
+                    if now - float(alerts.get(key) or 0) >= 900:
+                        await asyncio.wait_for(tg_text(ADMINUSER, f"BeOnMeet recording alert: {name}"), timeout=20)
+                        alerts[key] = now
+                        await save_state()
+                for row in lanes:
                     if row["status"] != "reauthentication_required":
                         continue
                     # Require two successful checks of the same explicit Google
@@ -3379,6 +3453,11 @@ async def admin_recorder_health(request: Request):
         ("احراز هویت تأییدشده", health_info["authenticated_free_workers"]),
         ("ورکرهای آماده", sum(row["available"] for row in lanes)),
         ("ورکرهای مشغول", sum(bool(row["running_jobs"]) for row in lanes)),
+        ("ورکرهای غیرآماده", sum(not row["available"] and not row["running_jobs"] for row in lanes)),
+        ("درخواست‌های در صف", health_info["free_queue"] + health_info["premium_queue"]),
+        ("قدیمی‌ترین درخواست (ثانیه)", health_info["oldest_queue_seconds"]),
+        ("آخرین چرخه صف (ثانیه)", health_info["queue_dispatcher_heartbeat_age_seconds"]),
+        ("درخواست‌های منقضی شده", health_info["queue_expired_requests"]),
         ("در حال اتصال", stages.count("joining") + stages.count("reserved")),
         ("منتظر پذیرش", stages.count("waiting_for_admission")),
         ("در انتظار تأیید داده ضبط", stages.count("capturing")),
@@ -3459,6 +3538,7 @@ async def health() -> dict[str, Any]:
         "auth_guard_enabled": bool(WORKER_AUTH_GUARD_ENABLED),
         "authenticated_free_workers": sum(1 for url in FREE_WORKER_URLS if _recorder_auth_ready(url)),
         "authenticated_premium_workers": sum(1 for url in PREMIUM_WORKER_URLS if _recorder_auth_ready(url)),
+        **queue_health_snapshot(),
         "free_queue": sum(1 for item in state.get("join_queue", []) if not bool(item.get("premium"))),
         "premium_queue": sum(1 for item in state.get("join_queue", []) if bool(item.get("premium"))),
         "transcription_concurrency": int(os.environ.get("TRANSCRIPTION_CONCURRENCY", "1")),
