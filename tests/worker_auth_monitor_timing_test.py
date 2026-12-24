@@ -30,20 +30,31 @@ with tempfile.TemporaryDirectory() as tmp:
             return {}
         return {"runningJobs": 0, "availableSlots": 1}
 
+    seen = []
     def probe(code, due):
-        assert due == list(ports[1:4])
-        with status.with_name(f"worker-auth-{ports[1]}.lock").open("rb") as descriptor:
+        assert len(due) == 1
+        port = due[0]
+        seen.append(port)
+        with status.with_name(f"worker-auth-{port}.lock").open("rb") as descriptor:
             try:
                 fcntl.flock(descriptor.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 pass
             else:
                 raise AssertionError("A probe must exclude new dispatches on the same lane")
-        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"workers": {
-            key(ports[1]): {"status": "verified", "reason": "meet_signed_in_prejoin", "checked_at": 995},
-            key(ports[2]): {"status": "inconclusive", "reason": "fixture", "checked_at": 998},
-            key(ports[3]): {"status": "reauthentication_required", "reason": "challenge", "checked_at": 999},
-        }}))
+        if port == ports[2]:
+            raise watch.subprocess.TimeoutExpired("probe", 60)
+        proof = {
+            ports[1]: {"status": "verified", "reason": "meet_signed_in_prejoin", "checked_at": 995},
+            ports[3]: {"status": "reauthentication_required", "reason": "challenge", "checked_at": 999},
+        }[port]
+        if port == ports[3]:
+            # The prior successful lane must already have been persisted and released.
+            persisted = json.loads(status.read_text())["workers"]
+            assert persisted[key(ports[1])]["ready"] is True
+            with status.with_name(f"worker-auth-{ports[1]}.lock").open("rb") as completed:
+                fcntl.flock(completed.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"workers": {key(port): proof}}))
 
     with (
         patch.object(watch, "config", return_value={"WORKER_AUTH_STATE_FILE": str(status)}),
@@ -59,7 +70,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result[key(ports[1])]["last_verified_at"] == 995
     assert result[key(ports[1])]["ready"] is True
     assert result[key(ports[2])]["last_verified_at"] == 800
+    assert seen == list(ports[1:4])
     assert result[key(ports[2])]["status"] == "inconclusive"
+    assert result[key(ports[2])]["reason"] == "probe_timeout"
     assert result[key(ports[2])]["ready"] is False
     assert result[key(ports[3])]["status"] == "reauthentication_required"
     assert result[key(ports[4])]["status"] == "unavailable"
