@@ -17,7 +17,7 @@ jobs:
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/server.py,telepraxis/telepraxis.service
+          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/server.py,telepraxis/telepraxis.service,telepraxis/revision.json
           target: /var/www/telepraxis-release
       - uses: appleboy/ssh-action@v1
         with:
@@ -30,10 +30,11 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="dd3ef3a3dea78caf56f25866eefc2265cfea40c9", "Wrong Telepraxis source revision"' "$src"
+            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="f15615bc151dacdf0068bb78a5b183c50104c7eb", "Wrong Telepraxis source revision"' "$src"
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
+            python3 -c 'import hashlib,json,pathlib,sys; p=pathlib.Path(sys.argv[1]); m=json.loads((p/"revision.json").read_text()); assert all(hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()==h for name,h in m["deploy_blobs"].items() for b in [(p/name).read_bytes()]); print("Verified Telepraxis source revision",m["source_revision"])' "$stage"
             if ! systemctl is-active --quiet "$unit"; then
               test -z "$(ss -H -ltn 'sport = :18746')"
             fi
@@ -42,6 +43,8 @@ jobs:
             install -d -m755 "$dest"
             install -m644 "$stage/server.py" "$dest/server.py"
             install -m644 "$stage/telepraxis.service" "/etc/systemd/system/$unit.service"
+            cmp "$stage/server.py" "$dest/server.py"
+            cmp "$stage/telepraxis.service" "/etc/systemd/system/$unit.service"
             systemctl daemon-reload
             systemctl enable "$unit"
             systemctl restart "$unit"
@@ -74,10 +77,16 @@ jobs:
             if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
             install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/manifest.webmanifest" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
+            install -m644 "$stage/revision.json" /var/www/telepraxis/revision.json
             sleep 2
             curl -fsS https://$d/ | cmp - "$src"
+            curl -fsS https://$d/revision.json | cmp - "$stage/revision.json"
       - name: Verify public TLS and content
-        run: curl -fsS https://telepraxis.smarbiz.sbs/ | cmp - telepraxis/index.html
+        run: |
+          curl -fsS https://telepraxis.smarbiz.sbs/ | cmp - telepraxis/index.html
+          curl -fsS https://telepraxis.smarbiz.sbs/revision.json | cmp - telepraxis/revision.json
+          for f in sw.js manifest.webmanifest icon.svg; do curl -fsS "https://telepraxis.smarbiz.sbs/$f" | cmp - "telepraxis/$f"; done
+          cat telepraxis/revision.json
       - name: Check public session
         run: |
           curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' https://telepraxis.smarbiz.sbs/api | grep -q '"owner": true'
@@ -88,7 +97,10 @@ jobs:
           python -m pip install playwright
           python telepraxis/tests/public_check.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/views.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/normal_workflows.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/normal_clinical.py https://telepraxis.smarbiz.sbs
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: live-screens
           path: screens

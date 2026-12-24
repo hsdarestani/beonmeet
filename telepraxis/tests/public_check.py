@@ -14,7 +14,7 @@ with sync_playwright() as pw:
   def check():
    assert not errors,errors
    assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
-  p.goto(url)
+  p.goto(url+'/?presenter=1')
   click('Alle Funktionen')
   assert p.locator('.examples button').count()==69
   click('P26 Erstattung anfordern')
