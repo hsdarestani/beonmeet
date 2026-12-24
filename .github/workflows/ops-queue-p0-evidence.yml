@@ -68,6 +68,9 @@ jobs:
             for field in ('launched_events','failed_recordings','completed_deliveries','pending_deliveries'):
                 rows=st.get(field,{})
                 print('TARGET_STATE',field,any(match(k) for k in rows))
+                if field=='failed_recordings':
+                    for k,v in rows.items():
+                        if match(k): print('TARGET_TERMINAL',v.get('reason'),v.get('failed_at'),'notice_sent',bool(v.get('notified')))
             dbp=pathlib.Path(settings.get('BEONMEET_DB_PATH',str(data/'beonmeet.db')))
             if dbp.is_file():
                 src=sqlite3.connect(dbp.as_uri()+'?mode=ro',uri=True)
@@ -75,6 +78,9 @@ jobs:
                 dest.row_factory=sqlite3.Row
                 events=[r for r in dest.execute("SELECT * FROM user_activity WHERE created_at >= '2026-12-24'") if match(r['job_id'])]
                 print('TARGET_ACTIVITY',[(r['kind'],r['created_at']) for r in events])
+                day=list(dest.execute("SELECT kind,telegram_id,job_id FROM user_activity WHERE created_at >= '2026-12-24T10:06:00' AND kind IN ('queued','expired','failed','recording','capturing','joining')"))
+                print('INCIDENT_ACTIVITY_KIND_COUNTS',dict(collections.Counter(r['kind'] for r in day)))
+                print('INCIDENT_USERS_QUEUED_OR_FAILED',len({r['telegram_id'] for r in day if r['kind'] in ('queued','expired','failed')}))
                 if events:
                     uid=events[0]['telegram_id']; timestamp=events[0]['created_at']
                     receipts=dest.execute("SELECT count(*) FROM recordings WHERE telegram_id=? AND created_at>=?",(uid,timestamp)).fetchone()[0]
