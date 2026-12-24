@@ -1,0 +1,68 @@
+name: BeOnMeet authorized production test recording verification
+on:
+  push:
+    branches: [ops/recording-queue-p0-20261224]
+    paths: [.github/workflows/ops-queue-p0-test-verification.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Observe only the authorized test meeting lifecycle and exact ledger receipts
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 10m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            python3 -u - <<'PY'
+            import datetime,hashlib,json,pathlib,re,sqlite3,time
+            root=pathlib.Path('/opt/beonmeet')
+            settings=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line and not line.startswith('#'))
+            data=pathlib.Path(settings.get('BEONMEET_DATA_DIR',str(root/'data')))
+            dbp=pathlib.Path(settings.get('BEONMEET_DB_PATH',str(data/'beonmeet.db')))
+            fingerprint='922a40b72e395227b0b6ede097792f9a7ed8696737367d93814daf19350edbf2'
+            def matches(value):
+                match=re.search(r'[a-z]{3}-[a-z]{4}-[a-z]{3}',str(value or '').lower())
+                return bool(match and hashlib.sha256(match.group().encode()).hexdigest()==fingerprint)
+            seen=set()
+            for attempt in range(50):
+                with sqlite3.connect(dbp.as_uri()+'?mode=ro',uri=True) as db:
+                    db.row_factory=sqlite3.Row
+                    activity=[r for r in db.execute("SELECT kind,created_at,job_id,telegram_id,meeting_code FROM user_activity WHERE created_at>='2026-12-24T12:29:00'") if matches(r['meeting_code'])]
+                    st=json.loads((data/'state.json').read_text())
+                    for r in activity:
+                        event=(r['kind'],r['created_at'])
+                        if event not in seen:
+                            print('AUTHORIZED_TEST_STAGE',*event)
+                            seen.add(event)
+                    ids={r['job_id'] for r in activity if r['job_id']}
+                    for eid in ids:
+                        for field in ('launched_events','pending_deliveries','failed_recordings','completed_deliveries'):
+                            v=st.get(field,{}).get(eid)
+                            if not v: continue
+                            signature=(eid,field,v.get('status'),v.get('reason'))
+                            if signature not in seen:
+                                print('AUTHORIZED_TEST_STATE',field,v.get('status'),v.get('reason'))
+                                seen.add(signature)
+                            if field=='completed_deliveries':
+                                receipts=db.execute("SELECT duration_seconds,size_bytes FROM recordings WHERE telegram_id=? AND filename=?",(v['chat_id'],v['filename'])).fetchall()
+                                debit=db.execute("SELECT count(*) FROM credit_entries WHERE telegram_id=? AND reference=? AND kind='recording'",(v['chat_id'],'recording:'+str(v['chat_id'])+':'+v['filename'])).fetchone()[0]
+                                print('AUTHORIZED_TEST_COMPLETED',len(receipts),'receipt_durations',[r['duration_seconds'] for r in receipts],'receipt_bytes',[r['size_bytes'] for r in receipts],'debit_count',debit)
+                                assert len(receipts)==1 and receipts[0]['duration_seconds']>0 and receipts[0]['size_bytes']>0 and debit<=1
+                                raise SystemExit(0)
+                            if field=='failed_recordings':
+                                print('AUTHORIZED_TEST_FAILED',v.get('reason'))
+                                raise SystemExit(1)
+                if attempt%6==0: print('AUTHORIZED_TEST_WAITING',attempt,'observed_stages',len(activity))
+                time.sleep(10)
+            raise SystemExit('Authorized test completion not observed within monitoring window')
+            PY
