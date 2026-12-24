@@ -95,3 +95,5 @@ jobs:
             PY
 
 # Post-watchdog release health snapshot; no service mutation.
+
+# Observe isolated probe outcomes after first refresh cycle.
