@@ -1,0 +1,56 @@
+name: BeOnMeet P0 queue controller release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate queue and concurrent dispatch
+        run: |
+          python3 -m py_compile app/main.py scripts/deploy_recording_reliability.py
+          python3 tests/queue_deadline_test.py
+          python3 tests/five_isolated_workers_dispatch_test.py
+          python3 tests/worker_auth_guard_test.py
+          python3 tests/concurrent_credit_reservation_test.py
+      - name: Deploy reviewed controller using existing guarded release script
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 8m
+          script: |
+            set -eu
+            umask 077
+            case " $(hostname -I) " in *" 143.20.60.195 "*) : ;; *) exit 1 ;; esac
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 240 9
+            release=${{ github.sha }}
+            git fetch -q origin main
+            test "$(git rev-parse FETCH_HEAD)" = "$release"
+            script=$(mktemp)
+            trap 'rm -f "$script"' EXIT
+            git show "$release:scripts/deploy_recording_reliability.py" > "$script"
+            python3 "$script" "$release" --queue-deadline-only
+            python3 - <<'PY'
+            import json,time,urllib.request
+            for _ in range(10):
+                with urllib.request.urlopen('http://127.0.0.1:8109/health',timeout=5) as r:
+                    h=json.load(r)
+                assert h['ok'] and h['auth_guard_enabled']
+                if h.get('premium_queue')==0 and h.get('free_queue')==0:break
+                time.sleep(3)
+            print('QUEUE_RELEASE_HEALTH', {k:h.get(k) for k in ('ok','healthy_free_workers','authenticated_free_workers','premium_queue','free_queue','queue_expired_requests','queue_dispatcher_heartbeat_age_seconds','active_recording_jobs')})
+            assert 'queue_expired_requests' in h
+            PY
