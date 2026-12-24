@@ -11,7 +11,7 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Diagnose existing probe without granting readiness or joining meetings
         uses: appleboy/ssh-action@v1
@@ -21,13 +21,15 @@ jobs:
           username: root
           password: ${{ secrets.PASS }}
           timeout: 25s
-          command_timeout: 3m
+          command_timeout: 6m
           script: |
             set -eu
             umask 077
             cd /opt/beonmeet
             exec 9>/var/lock/pars-vds-bot-deploy.lock
-            flock -w 20 9
+            echo WAITING_FOR_SHARED_DEPLOY_LOCK
+            flock -w 180 9
+            echo SHARED_DEPLOY_LOCK_ACQUIRED
             python3 - <<'PY'
             import datetime, fcntl, hashlib, importlib.util, json, os, pathlib, re, subprocess, time
             root=pathlib.Path('/opt/beonmeet')
