@@ -2,6 +2,14 @@
 import os,sys,json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+import time
+
+def wait_until(page, expression, timeout=10000):
+ deadline=time.monotonic()+timeout/1000
+ while time.monotonic()<deadline:
+  if page.evaluate(expression):return
+  page.wait_for_timeout(50)
+ raise AssertionError("Timed out waiting for: "+expression)
 
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path=os.getenv('CHROME'),args=['--no-sandbox'])
@@ -9,15 +17,15 @@ with sync_playwright() as pw:
  errors=[]
  p.on('pageerror',lambda e:errors.append(str(e)))
  p.set_default_timeout(10000);p.goto(sys.argv[1])
- p.wait_for_function('revision>=0&&!busy')
+ wait_until(p,'revision>=0&&!busy')
  def check():
-  p.wait_for_function('!busy')
+  wait_until(p,'!busy')
   assert not errors,errors
   assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
   assert not p.locator('.exampleBar').count()
   assert not p.evaluate('!!exampleToken')
  def role(r):
-  p.locator('header select').select_option(str(r));p.wait_for_function('!busy&&role==='+str(r));check()
+  p.locator('header select').select_option(str(r));wait_until(p,'!busy&&role==='+str(r));check()
  def nav(name):
   p.locator('#nav .nav-item').get_by_text(name,exact=True).click();check()
  def click(t):
@@ -41,7 +49,7 @@ with sync_playwright() as pw:
  assert 'visits' in json.loads(save.value.path().read_text())
  role(1);nav('Praxis');section('mfa');click('Code anfordern')
  p.locator('#code_mfa input').fill(p.locator('#code_mfa p').inner_text()[-6:]);click('Code prüfen')
- p.wait_for_function('data.flow.mfa===2')
+ wait_until(p,'data.flow.mfa===2')
  check()
 
  def consultation(private,slot):
@@ -85,7 +93,7 @@ with sync_playwright() as pw:
    if document=='Rezept':assert ('Privatrezept' if private else 'Kassenrezept') in p.locator('main').inner_text()
    with p.expect_download() as download:click('Herunterladen')
    assert 'UNGÜLTIG' in download.value.path().read_text(encoding='utf-8')
-   p.locator('.top-back').click();p.wait_for_function('page===2');check()
+   p.locator('.top-back').click();wait_until(p,'page===2');check()
   el=section('rx0');el.get_by_label('Apotheke').select_option(str(private))
   el.get_by_role('button',name='Übermittlung erlauben',exact=True).click();check()
   assert p.evaluate('data.visits[0].redeemed&&data.visits[0].route==='+str(private)+'&&data.visits[0].fulfillment.version===data.visits[0].version')

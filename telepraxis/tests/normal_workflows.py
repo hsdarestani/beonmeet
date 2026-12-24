@@ -2,6 +2,14 @@
 import os,sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+import time
+
+def wait_until(page, expression, timeout=10000):
+ deadline=time.monotonic()+timeout/1000
+ while time.monotonic()<deadline:
+  if page.evaluate(expression):return
+  page.wait_for_timeout(50)
+ raise AssertionError("Timed out waiting for: "+expression)
 
 # Each stage names the product section in which that actor performs it.
 journeys={
@@ -28,9 +36,9 @@ def run(browser,width):
  p.on('pageerror',lambda e: errors.append(str(e)))
  p.set_default_timeout(10000)
  p.goto(sys.argv[1])
- p.wait_for_function('revision>=0&&!busy')
+ wait_until(p,'revision>=0&&!busy')
  def check():
-  p.wait_for_function('!busy')
+  wait_until(p,'!busy')
   assert not errors,errors
   assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),p.locator('main').inner_text()[:100]
   assert not p.locator('.exampleBar').count()
@@ -38,7 +46,7 @@ def run(browser,width):
   assert not p.evaluate('!!exampleToken')
  def choose_role(actor):
   p.locator('header select').select_option(str(actor))
-  p.wait_for_function('!busy && role==='+str(actor))
+  wait_until(p,'!busy && role==='+str(actor))
  def navigate(section):
   target=p.locator('#nav .nav-item').get_by_text(section,exact=True)
   if not target.is_visible():
@@ -69,12 +77,12 @@ def run(browser,width):
    button.click();check()
    assert p.evaluate('page===22 && selectedKey=== '+repr(kind))
    if idx==0 and kind=='coverage':
-    p.locator('.top-back').click();p.wait_for_function('page===3')
+    p.locator('.top-back').click();wait_until(p,'page===3')
     button.click();check()
    assert p.locator('main button.primary').count()==1
    snap('case-'+kind) if width==390 and idx==0 else None
    p.locator('main button.primary').click();check()
-   p.wait_for_function('entries().some(x=>x.kind==='+repr(kind)+' && x.steps.length==='+str(idx+1)+')')
+   wait_until(p,'entries().some(x=>x.kind==='+repr(kind)+' && x.steps.length==='+str(idx+1)+')')
    assert p.evaluate('page===22')
   assert p.evaluate('entries().some(x=>x.kind==='+repr(kind)+'&&x.closed&&!x.denied)'),kind
   print(width,'normal case',kind,'passed',flush=True)
@@ -85,7 +93,7 @@ def run(browser,width):
  p.get_by_label('Leistungen suchen').fill('')
  click('Termin buchen');snap('intake')
  click('Weiter');snap('calendar')
- p.locator('.top-back').click();p.wait_for_function('page===4')
+ p.locator('.top-back').click();wait_until(p,'page===4')
  click('Weiter')
  p.get_by_text('09:00',exact=True).first.click();click('Weiter')
  assert p.locator('#next').is_disabled()
@@ -102,7 +110,7 @@ def run(browser,width):
  assert p.evaluate('page===19')
  with p.expect_download() as downloaded:click('Herunterladen')
  assert 'UNGÜLTIG' in downloaded.value.path().read_text(encoding='utf-8')
- p.locator('.top-back').click();p.wait_for_function('page===2');check()
+ p.locator('.top-back').click();wait_until(p,'page===2');check()
  choose_role(2);navigate('System');p.locator('[data-key=portability] summary').click();click('FHIR prüfen')
  assert p.evaluate("data.jobs['3'].status==='success'")
  navigate('Finanzen');snap('finance')
