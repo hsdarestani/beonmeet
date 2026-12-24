@@ -93,3 +93,5 @@ jobs:
                 print('LOG_COUNT',pattern,sum(pattern in x for x in logs))
             print('EVIDENCE_PRESERVED_ON_HOST',audit.name)
             PY
+
+# Post-watchdog release health snapshot; no service mutation.
