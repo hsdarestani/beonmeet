@@ -1402,8 +1402,14 @@ async def reconcile_recordings_loop() -> None:
                 failure["notify_attempts"] = int(failure.get("notify_attempts") or 0) + 1
                 try:
                     chat_id = failure["chat_id"]
-                    notice = "queue_expired" if failure.get("reason") == "queue_expired" else "recording_failed"
-                    await asyncio.wait_for(tg_text(chat_id, recording_message(t(chat_id, notice), failure.get("meeting_link"), eid)), timeout=20)
+                    message = t(chat_id, "recording_failed")
+                    if failure.get("reason") == "queue_expired":
+                        message = {
+                            "fa": "⌛ ضبط در زمان مجاز شروع نشد. درخواست از صف خارج شد؛ برای تلاش مجدد لینک جلسه را دوباره بفرستید.",
+                            "en": "⌛ Recording could not start within the allowed waiting time. The request expired; submit the meeting link again to retry.",
+                            "de": "⌛ Die Aufnahme konnte nicht innerhalb der Wartezeit starten. Die Anfrage ist abgelaufen. Sende den Meeting-Link erneut, um es noch einmal zu versuchen.",
+                        }.get(user_language(chat_id), message)
+                    await asyncio.wait_for(tg_text(chat_id, recording_message(message, failure.get("meeting_link"), eid)), timeout=20)
                     failure["notified"] = True
                 except Exception as exc:
                     print(f"recording failure notice job={eid} error={type(exc).__name__}", flush=True)
