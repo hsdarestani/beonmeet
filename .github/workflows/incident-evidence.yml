@@ -51,6 +51,8 @@ jobs:
             out('QA',get(9190,'health'))
             out('QA capacity',get(9142,'capacity').get('data',{}).get('runningJobs'))
             p=s.run(['docker','logs','-t','--tail','100','beonmeet-qa-worker-2'],capture_output=True,text=True,errors='replace',timeout=10)
-            for l in sorted((p.stdout+p.stderr).splitlines())[-40:]:
-             out(l[:19],re.findall('crashed|timed out|error|closed|accepted|waiting|failed|connecting|retry|click|denied|joined|admission|participant|unconfirmed|disconnect|recording|slot released|permanently|ReferenceError|TypeError|not defined|capture|entering|upload|processing',l,re.I)[:7])
+            
+            for l in sorted((p.stdout+p.stderr).splitlines())[-48:]:
+             if re.search('cookie|password|token|key=|authorization|displayname',l,re.I):continue
+             out(l[:19],re.sub(r'https?://\S+|\S+@\S+|[a-z]{3}-[a-z]{4}-[a-z]{3}|\S{25,}|[0-9]{6,}','_',l[31:]).split('{"')[0][:165])
             PY
