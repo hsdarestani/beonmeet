@@ -8,7 +8,7 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: appleboy/ssh-action@v1
         with:
@@ -17,7 +17,7 @@ jobs:
           username: root
           password: ${{ secrets.PASS }}
           timeout: 25s
-          command_timeout: 3m
+          command_timeout: 5m
           script: |
             set -eu
             cd /opt/beonmeet
@@ -32,22 +32,19 @@ jobs:
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
             
-            n='beonmeet-chrome-single'
-            d=json.loads(run('docker','inspect',n))[0]
-            assert d['State']['Running'] and d['HostConfig']['PidsLimit']==230
-            assert any(m['Source']=='/opt/beonmeet/chrome-profile' for m in d['Mounts'])
-            assert all(json.loads(run('docker','inspect',f'beonmeet-isolated-chrome-{i}'))[0]['HostConfig']['PidsLimit']==450 for i in range(2,6))
-            s.run(['docker','update','--pids-limit','450',d['Id']],check=True,capture_output=True,timeout=20)
-            assert run('docker','exec',n,'cat','/sys/fs/cgroup/pids.max').strip()=='450'
-            assert json.loads(run('docker','inspect',n))[0]['State']['StartedAt']==d['State']['StartedAt']
-            out('PID_LIMIT_VERIFIED',230,450,'same browser start time')
-            h=get(8109,'health')
-            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
-            try:
-             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
-            except:out('no state')
-            for p in (9126,9132,9133,9134,9135):
-             d=get(p,'capacity')
-             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
+            import fcntl,pathlib
+            with open('/var/lock/pars-vds-bot-deploy.lock','a') as lock:
+             fcntl.flock(lock,fcntl.LOCK_EX)
+             with open('data/worker-auth-9133.lock','rb') as lane:
+              fcntl.flock(lane,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              r=json.load(open('data/worker-auth-readiness.json'))['workers']['http://127.0.0.1:9133']
+              if r['reason']=='probe_timeout' and not r['ready'] and get(9133,'capacity')['data']['runningJobs']==0:
+               name='beonmeet-isolated-chrome-3'
+               assert 'oom_kill 1\n' in run('docker','exec',name,'cat','/sys/fs/cgroup/memory.events')
+               assert get(9133,'capacity')['data']['runningJobs']==0
+               out('idle lane recovery',run('docker','restart','-t','15',name))
+            src=run('docker','exec','beonmeet-worker-five','cat','dist/bots/GoogleMeetBot.js')
+            for i,l in enumerate(src.splitlines()):
+             if 567<=i<=604 or 723<=i<=750 or 455<=i<=491 or 'wanderingTime' in l or 'joinRequestAttempt' in l or 'this.page =' in l or 'newPage(' in l or 'notifyBeOnMeetWaitingForAdmission' in l:out(i,l.strip()[:225])
+            out(run('systemctl','is-active','beonmeet-auth-watch.timer'))
             PY
