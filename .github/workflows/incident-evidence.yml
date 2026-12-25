@@ -21,9 +21,19 @@ jobs:
           script: |
             set -eu
             cd /opt/beonmeet
+            git fetch -q origin incident/xvfb-ready
+            test "$(git rev-parse FETCH_HEAD)" = 295a779767418406b20f043f532708dd3ab5d95f
             python3 - <<'PY'
             import subprocess as s,hashlib
-            for n in ['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]:
-             code=s.check_output(['docker','exec',n,'cat','/usr/local/bin/start-chrome-cdp'])
-             print('BOM25 browser5',n,hashlib.sha256(code).hexdigest(),[i for i in code.decode().splitlines() if 'Xvfb' in i or 'xvfb_pid=' in i],s.check_output(['docker','exec',n,'which','python3'],text=True))
+            def run(*a):return s.check_output(a,timeout=30)
+            code=run('git','show','295a779767418406b20f043f532708dd3ab5d95f:patches/start-chrome-cdp.sh')
+            gate=code.split(b'xvfb_pid="$!"\n\n')[1].split(b'\n\ncat >/tmp/chrome')[0]
+            assert gate.endswith(b'kill -0 "$xvfb_pid"')
+            orig=code.replace(b'\n\n'+gate,b'')
+            print('BOM25 browser5 base',hashlib.sha256(orig).hexdigest(),'updated',hashlib.sha256(code).hexdigest())
+            image=run('docker','inspect','-f','{{.Image}}','beonmeet-chrome-single').decode().strip()
+            for delay in ('0','0.5','2'):
+             script=b'set -eu\nexport DISPLAY=:77\n(sleep '+delay.encode()+b'; exec Xvfb :77 -screen 0 640x480x24 -ac) &\nxvfb_pid=$!\n'+gate+b'\nkill "$xvfb_pid"\n'
+             s.run(['docker','run','--rm','-i','--network','none','--memory=400m','--entrypoint','bash',image],input=script,check=True,timeout=30)
+             print('BOM25 browser5 isolated X11 probe passed',delay)
             PY
