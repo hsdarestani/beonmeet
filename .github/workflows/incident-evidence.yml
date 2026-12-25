@@ -21,47 +21,14 @@ jobs:
           script: |
             set -eu
             cd /opt/beonmeet
-            git fetch -q origin main
-            test "$(git rev-parse FETCH_HEAD)" = 540d02917f83bbc46369563602e8c1356d96bfe2
             python3 - <<'PY'
-            import os,tempfile,hashlib,subprocess as s,pathlib,fcntl,json
-            def run(*a):return s.check_output(a,timeout=25)
-            def digest(b):return hashlib.sha256(b).hexdigest()
-            code=run('git','show','540d02917f83bbc46369563602e8c1356d96bfe2:patches/start-chrome-cdp.sh')
-            assert digest(code)=='052788e645ac3037c748a3be79b03a46f958451ae2fc2fa7eee0dd8903dcc6b2'
-            s.run(['bash','-n'],input=code,check=True)
-            names=['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]
-            target='/usr/local/bin/start-chrome-cdp'
-            def install(n,f):
-             tmp=target+'.verified-next'
-             run('docker','cp',str(f),n+':'+tmp)
-             run('docker','exec','-u','0',n,'chmod','755',tmp)
-             run('docker','exec',n,'bash','-n',tmp)
-             run('docker','exec','-u','0',n,'mv','-f',tmp,target)
+            import pathlib,subprocess,json,urllib.request,fcntl
             with open('/var/lock/pars-vds-bot-deploy.lock','a') as lock:
              fcntl.flock(lock,fcntl.LOCK_EX)
-             with tempfile.TemporaryDirectory() as d:
-              before=pathlib.Path(d)/'before'
-              after=pathlib.Path(d)/'after'
-              after.write_bytes(code)
-              after.chmod(0o755)
-              started={}
-              for n in names:
-               old=run('docker','exec',n,'cat',target)
-               assert digest(old)=='73a955f6c266d19eecfed43a4c3a797a750b28dfc85b737d4a80ea0b1f712802'
-               started[n]=run('docker','inspect','-f','{{.State.StartedAt}}',n)
-              before.write_bytes(old)
-              before.chmod(0o755)
-              changed=[]
-              try:
-               for n in names:
-                install(n,after)
-                changed.append(n)
-                assert run('docker','exec',n,'cat',target)==code
-                assert started[n]==run('docker','inspect','-f','{{.State.StartedAt}}',n)
-                print('BOM25 browser5 verified',n,digest(code))
-              except:
-               for n in changed:install(n,before)
-               raise
-             for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():print('BOM25',k,v['status'],v['running_jobs'],v['reason'])
+             for f in pathlib.Path('.five-isolated-runtime').glob('qa_real_meet_lane_*.json'):
+              print('BOM25 decoded',json.load(open(f)))
+             for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+              c=json.load(urllib.request.urlopen(k+'/capacity',timeout=6))['data']
+              print('BOM25',k,v['status'],v['reason'],c['runningJobs'])
+             print('BOM25 browser5',subprocess.check_output(['sha256sum','scripts/worker_auth_monitor.py','app/main.py']).decode().split())
             PY
