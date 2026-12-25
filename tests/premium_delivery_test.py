@@ -181,7 +181,7 @@ async def direct_delivery_regression():
             "send_recording_to_recipients": upload, "record_recording": bill,
             "PENDING_DELIVERY_MAX_ATTEMPTS": 16, "HTTPException": HttpError,
         }
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[inner], type_ignores=[])), "app/main.py", "exec"), ns)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[next(n for n in module.body if getattr(n,"name","")=="lane_history"),inner], type_ignores=[])), "app/main.py", "exec"), ns)
         data = {"userId": "123", "eventId": "evt", "_pending_id": "evt",
                 "filename": "meeting.webm", "meetingLink": "https://meet.google.com/abc-defg-hij"}
         result = await ns["_process_recording_inner"](data, raw)

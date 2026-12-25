@@ -71,6 +71,32 @@ def run_node(code,input_ports):
     finally:
         if os.path.exists(filename):os.unlink(filename)
 
+def chrome_name(port):
+    return "beonmeet-chrome-single" if port == 9126 else f"beonmeet-isolated-chrome-{PORTS.index(port)+1}"
+
+
+def browser_resources(port):
+    """Read the actual cgroup without consuming another Chrome PID."""
+    pid = int(subprocess.check_output(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", chrome_name(port)],
+        timeout=3, stderr=subprocess.DEVNULL))
+    if pid <= 1:
+        raise ValueError("no running browser")
+    base = pathlib.Path(f"/proc/{pid}/root/sys/fs/cgroup")
+    def value(key):
+        return int((base / key).read_text().strip())
+    return {"tasks": value("pids.current"), "limit": value("pids.max"),
+            "ram_mb": value("memory.current") // 1048576,
+            "max_mb": value("memory.max") // 1048576,
+            "cpu_us": int((base / "cpu.stat").read_text().split()[1])}
+
+
+def can_recover(row, now):
+    return (row.get("reason") in {"probe_timeout", "browser_connection_failed", "browser_context_missing"}
+            and row["running_jobs"] == 0 and row["failures"] >= 3
+            and now - row["last_restart"] >= 1800 and row["restart_streak"] < 2)
+
+
 def main():
     values = config()
     status_path = pathlib.Path(values.get("WORKER_AUTH_STATE_FILE") or
@@ -103,6 +129,8 @@ def main():
             "last_verified_at": verified,
             "verdict_since": int(previous_row.get("verdict_since") or checked),
             "running_jobs": None,
+            **{name: int(previous_row.get(name) or 0) for name in
+               ("failures", "last_restart", "restart_streak", "restarts")},
         }
         filename = status_path.with_name(f"worker-auth-{port}.lock")
         with filename.open("ab") as descriptor:
@@ -110,7 +138,7 @@ def main():
             try:
                 fcntl.flock(descriptor.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                row.update(status="busy")
+                row.update(status="busy", ready=False)
                 persist()
                 continue
             try:
@@ -121,8 +149,25 @@ def main():
                 row.update(status="unavailable", ready=False, reason="worker_capacity_unreachable")
                 persist()
                 continue
+            if status_path.is_relative_to(ROOT):
+                try:
+                    usage = browser_resources(port)
+                    stamp = int(time.time())
+                    old_usage = previous_row.get("resources") or {}
+                    elapsed = stamp - old_usage.get("stamp", stamp)
+                    if elapsed > 0 and "cpu_us" in old_usage:
+                        usage["cpu_pct"] = max(0, round((usage["cpu_us"] - old_usage["cpu_us"]) / elapsed / 10000, 1))
+                    row["resources"] = dict(usage, stamp=stamp)
+                except (ValueError, OSError, subprocess.SubprocessError, IndexError):
+                    row.update(status="unavailable", ready=False, reason="browser_metrics_unavailable")
+                    persist()
+                    continue
+                if not busy and (usage["limit"] - usage["tasks"] < 100 or usage["limit"] < 450):
+                    row.update(status="unavailable", ready=False, reason="browser_task_pressure")
+                    persist()
+                    continue
             if busy:
-                row.update(status="busy")
+                row.update(status="busy", ready=False)
                 persist()
                 continue
             age = int(time.time()) - checked
@@ -159,7 +204,21 @@ def main():
             row.update(status=status, verdict=status, ready=status == "verified", checked_at=checked,
                        reason=proof.get("reason"))
             if status == "verified":
-                row["last_verified_at"] = checked
+                row.update(last_verified_at=checked, failures=0, restart_streak=0)
+            else:
+                row["failures"] = row["failures"] + 1 if previous_row.get("reason") == row["reason"] else 1
+                if can_recover(row, finished):
+                    # Still holding the same lane and deploy locks. Never restart on
+                    # authentication, network or room-specific evidence alone.
+                    try:
+                        if int(capacity(port)["runningJobs"]) == 0:
+                            row.update(last_restart=finished, restarts=row["restarts"] + 1,
+                                       restart_streak=row["restart_streak"] + 1, failures=0)
+                            persist()
+                            subprocess.run(["docker", "restart", "-t", "12", chrome_name(port)],
+                                           check=True, timeout=22, capture_output=True)
+                    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):
+                        row["reason"] = "browser_restart_failed"
             persist()
 
     totals = {status: sum(row["status"] == status for row in workers.values())

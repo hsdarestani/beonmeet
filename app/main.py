@@ -1033,14 +1033,15 @@ async def _dispatch_meeting_serialized(
                 # Chrome session crashed in a real Trusted test while an Open
                 # recording attempt was running. Until browser isolation is
                 # verified, put the next job in the normal durable queue.
-                if SHARED_CHROME_MAX_ACTIVE:
+                if SHARED_CHROME_MAX_ACTIVE or WORKER_AUTH_GUARD_ENABLED:
                     try:
                         capacity_response = await client.get(f"{base_url}/capacity", timeout=6.0)
                         capacity_response.raise_for_status()
                         capacity_payload = capacity_response.json()
                         capacity = capacity_payload.get("data") or capacity_payload
-                        currently_running = int(capacity.get("runningJobs") or 0)
-                        if currently_running >= SHARED_CHROME_MAX_ACTIVE:
+                        currently_running = int(capacity["runningJobs"])
+                        limit = 1 if WORKER_AUTH_GUARD_ENABLED else SHARED_CHROME_MAX_ACTIVE
+                        if currently_running < 0 or currently_running >= limit:
                             saw_busy = True
                             continue
                     except Exception as exc:
@@ -1085,6 +1086,13 @@ async def _dispatch_meeting_serialized(
                     await save_state()
                     return True, False, pool_name
 
+                if response.status_code not in {400, 401, 403, 404, 409, 422, 429}:
+                    # An unexpected success or gateway error can follow acceptance.
+                    current = state["launched_events"].get(event_id)
+                    if current and current["status"] == "reserved":
+                        current.update(status="joining", dispatch_uncertain=True)
+                        await save_state()
+                    return True, False, pool_name
                 # Definitive rejection is safe to release; never overwrite a
                 # callback which already advanced this job.
                 if state["launched_events"].get(event_id, {}).get("status") != "reserved":
@@ -1180,13 +1188,8 @@ async def join_progress_loop() -> None:
                     continue
                 if age_seconds < 0:
                     continue
-                # Anonymous guests and third-party note-taking bots may be
-                # denied by Google Meet before the host ever sees an Admit
-                # prompt. Do not leave users thinking the recorder is merely
-                # waiting for host approval indefinitely: offer safe, actionable
-                # guidance after three minutes without a real admission event.
+                # Only a confirmed lobby callback may issue admission guidance.
                 key = (
-                    "join_access_notice_at" if age_seconds >= 180 else
                     "join_slow_notified_at" if age_seconds >= 90 else
                     "join_connecting_notified_at" if age_seconds >= 12 else ""
                 )
@@ -1200,7 +1203,6 @@ async def join_progress_loop() -> None:
                 message_key = {
                     "join_connecting_notified_at": "join_connecting",
                     "join_slow_notified_at": "join_still_unconfirmed",
-                    "join_access_notice_at": "join_guest_access_possible",
                 }[key]
                 await activity(chat_id, "join_progress", message_key, launched.get("meet_url"), event_id, f"job:{event_id}:{message_key}")
                 await tg_text(chat_id, recording_message(t(chat_id, message_key), launched.get("meet_url"), event_id))
@@ -1363,7 +1365,7 @@ async def reconcile_recordings_loop() -> None:
                         age = (now - isoparse(str(job.get("launched_at") or ""))).total_seconds()
                     except (TypeError, ValueError):
                         continue
-                    if age < 90:
+                    if age < (15 if job.get("failure_signal") else 90):
                         continue
                     try:
                         response = await client.get(f"{url}/capacity")
@@ -1381,19 +1383,25 @@ async def reconcile_recordings_loop() -> None:
                         job["idle_observed_at"] = now.isoformat()
                         await save_state()
                         continue
-                    if (now - isoparse(job["idle_observed_at"])).total_seconds() < 60:
+                    if (now - isoparse(job["idle_observed_at"])).total_seconds() < (15 if job.get("failure_signal") else 60):
                         continue
                     if job.get("worker_url"):
                         recovered = await recover_exact_worker_source(eid, job)
                         if recovered is not False:
                             continue
+                    if (eid in state["pending_deliveries"] or eid in state["completed_deliveries"]
+                            or state["launched_events"].get(eid) is not job):
+                        continue
+                    reason = job.get("failure_signal") or ("capture_failure" if job["status"] == "capturing" else "worker_idle_without_handoff")
+                    history = lane_history(job)
+                    history.update(last_failure=reason, failures=history.get("failures", 0) + 1)
                     job["status"] = "failed"
                     failure = {"chat_id": job["chat_id"], "meeting_link": job["meet_url"],
-                               "failed_at": now.isoformat(), "reason": "worker_idle_without_handoff"}
+                               "failed_at": now.isoformat(), "reason": reason}
                     state["failed_recordings"][eid] = failure
                     await save_state()
-                    await activity(job["chat_id"], "failed", "worker_idle_without_handoff", job["meet_url"], eid, f"job:{eid}:failed")
-                    print(f"recording terminal failure job={eid} reason=worker_idle_without_handoff", flush=True)
+                    await activity(job["chat_id"], "failed", reason, job["meet_url"], eid, f"job:{eid}:failed")
+                    print(f"recording terminal failure job={eid} reason={reason}", flush=True)
             for eid, failure in list(state["failed_recordings"].items()):
                 if failure.get("notified") or eid in state["pending_deliveries"] or eid in state["completed_deliveries"]:
                     continue
@@ -1403,6 +1411,9 @@ async def reconcile_recordings_loop() -> None:
                 try:
                     chat_id = failure["chat_id"]
                     message = t(chat_id, "recording_failed")
+                    if failure.get("reason") in RECORDER_FAILURES:
+                        explanation = RECORDER_FAILURES[failure["reason"]][{"fa": 0, "de": 2}.get(user_language(chat_id), 1)]
+                        message = explanation + "\n" + message
                     if failure.get("reason") == "queue_expired":
                         message = {
                             "fa": "⌛ ضبط در زمان مجاز شروع نشد. درخواست از صف خارج شد؛ برای تلاش مجدد لینک جلسه را دوباره بفرستید.",
@@ -3364,6 +3375,22 @@ def queue_health_snapshot() -> dict[str, Any]:
     }
 
 
+RECORDER_FAILURES = {
+    "browser_failure": ("مرورگر ضبط از دسترس خارج شد.", "Recorder browser lost.", "Aufnahmebrowser ausgefallen."),
+    "navigation_failure": ("اتصال به صفحه جلسه برقرار نشد.", "Could not reach Meet.", "Meet war nicht erreichbar."),
+    "authentication_required": ("ورود حساب گوگل ضبط‌کننده لازم است.", "Recorder Google sign-in required.", "Google-Anmeldung erforderlich."),
+    "access_denied": ("گوگل میت اجازه ورود نداد.", "Meet denied access.", "Meet hat den Zugriff verweigert."),
+    "entry_unconfirmed": ("ورود به جلسه تأیید نشد.", "Meeting entry unconfirmed.", "Beitritt unbestätigt."),
+    "admission_timeout": ("مهلت انتظار برای ورود تمام شد.", "Admission wait expired.", "Wartezeit abgelaufen."),
+    "capture_failure": ("دریافت صدا و تصویر شروع نشد.", "Media capture failed to start.", "Aufnahme konnte nicht starten."),
+}
+
+
+def lane_history(job):
+    url = (job or {}).get("worker_url")
+    return state.setdefault("lane_history", {}).setdefault(url, {}) if url else {}
+
+
 def recorder_auth_snapshot() -> list[dict[str, Any]]:
     now = datetime.now(timezone.utc).timestamp()
     try:
@@ -3378,7 +3405,13 @@ def recorder_auth_snapshot() -> list[dict[str, Any]]:
         if status == "verified" and not authenticated:
             status = "inconclusive"
         verified_at = int(entry.get("last_verified_at") or (entry.get("checked_at") if entry.get("ready") else 0) or 0)
+        history = state.get("lane_history", {}).get(url, {})
+        jobs = [f"{eid[-10:]} {job.get('status')}" for eid, job in state.get("launched_events", {}).items()
+                if job.get("worker_url") == url and job.get("status") in
+                {"reserved", "joining", "waiting_for_admission", "recording", "capturing", "delivering"}]
         rows.append({
+            "history": history, "jobs": ", ".join(jobs), "resources": entry.get("resources", {}),
+            "restarts": entry.get("restarts", 0), "failures": entry.get("failures", 0),
             "lane": lane, "status": status, "reason": entry.get("reason") or "",
             "transport_healthy": worker_health_cache.get(url),
             "available": authenticated and entry.get("running_jobs") == 0 and worker_health_cache.get(url) is True,
@@ -3403,6 +3436,14 @@ async def recorder_owner_alert_loop() -> None:
                     "queue_delay": qh["oldest_queue_seconds"] >= 120,
                     "dispatcher_stale": qh["queue_dispatcher_heartbeat_age_seconds"] is None or qh["queue_dispatcher_heartbeat_age_seconds"] >= 120,
                 }
+                for row in lanes:
+                    lane = row["lane"]
+                    if row["status"] not in {"checking", "busy"}:
+                        conditions[f"worker {lane} unavailable"] = (
+                            row["status"] in {"unavailable", "reauthentication_required"}
+                            or row["failures"] >= 2 or row["transport_healthy"] is False
+                            or (row["status"] == "inconclusive" and now - row["checked_at"] > WORKER_AUTH_MAX_AGE_SECONDS))
+                    conditions[f"worker {lane} repeated job failures"] = row["history"].get("failures", 0) >= 2
                 for name, unhealthy in conditions.items():
                     key = "queue-alert:" + name
                     if not unhealthy:
@@ -3410,7 +3451,8 @@ async def recorder_owner_alert_loop() -> None:
                             await save_state()
                         continue
                     if now - float(alerts.get(key) or 0) >= 900:
-                        await asyncio.wait_for(tg_text(ADMINUSER, f"BeOnMeet recording alert: {name}"), timeout=20)
+                        await asyncio.wait_for(tg_text(ADMINUSER, f"BeOnMeet recording alert: {name}\n" + "\n".join(
+                            f"{r['lane']} {r['status']} {r['reason']} {r['history'].get('last_failure', '')}" for r in lanes)), timeout=20)
                         alerts[key] = now
                         await save_state()
                 for row in lanes:
@@ -3484,11 +3526,19 @@ async def admin_recorder_health(request: Request):
                     f'<div class="num">{_esc(value)}</div></div>' for label, value in metrics)
     rows = "".join(f"<tr><td>{row['lane']}</td><td>{_esc(row['transport_healthy'])}</td>"
                    f"<td>{_esc(row['status'])}</td><td>{_esc(row['verified_age'])}</td>"
-                   f"<td>{_esc(row['reason'])}</td></tr>" for row in lanes)
+                   f"<td>{_esc(row['reason'])}</td><td>{_esc(row['jobs'])}</td>"
+                   f"<td>{_esc(row['history'].get('entry', '—'))}</td>"
+                   f"<td>{_esc(row['history'].get('recorded', '—'))}</td>"
+                   f"<td>{_esc(row['history'].get('delivered', '—'))}</td>"
+                   f"<td>{row['history'].get('failures', 0)} / {row['failures']}</td>"
+                   f"<td>{_esc(row['history'].get('last_failure', '—'))}</td>"
+                   f"<td>{row['restarts']}</td><td>{_esc(str(row['resources']))}</td></tr>" for row in lanes)
     return _layout("وضعیت ضبط", f"""
         <div class="top"><h1>وضعیت ضبط</h1></div><div class="grid">{cards}</div>
         <div class="card section"><table><thead><tr><th>ورکر</th><th>ارتباط</th>
-        <th>وضعیت گوگل‌میت</th><th>ثانیه از آخرین تأیید</th><th>دلیل</th></tr></thead>
+        <th>وضعیت گوگل‌میت</th><th>ثانیه از آخرین تأیید</th><th>دلیل</th><th>کار و مرحله</th>
+        <th>آخرین ورود</th><th>فایل معتبر</th><th>تحویل</th><th>خطای کار / بررسی</th>
+        <th>آخرین خطا</th><th>راه‌اندازی مجدد</th><th>منابع مرورگر</th></tr></thead>
         <tbody>{rows}</tbody></table></div>
     """, "system")
 
@@ -3863,6 +3913,20 @@ async def recording_started(
         raise HTTPException(status_code=409, detail="Unknown recording identity")
     if launched.get("status") in {"delivering", "completed", "failed", "failed_delivery"}:
         return {"ok": True, "duplicate": True, "recording_limit_seconds": 0}
+    signal = data.get("stage")
+    if signal:
+        if signal != "joined" and signal not in RECORDER_FAILURES:
+            raise HTTPException(400, "Invalid recorder stage")
+        if launched.get("status") == "recording":
+            return {"ok": True, "duplicate": True}
+        if signal == "joined":
+            launched.pop("failure_signal", None)
+            lane_history(launched)["entry"] = datetime.now(timezone.utc).isoformat()
+        else:
+            launched["failure_signal"] = signal
+            lane_history(launched)["last_failure"] = signal
+            await save_state()
+            return {"ok": True}
     if data.get("extendFrom") is not None:
         # A repeated request carries the old reservation value and cannot add
         # credit twice. All concurrent sessions share this same allocation lock.
@@ -3880,7 +3944,11 @@ async def recording_started(
     stage = "recording" if verified else "capturing"
     if launched.get("status") != "recording" and launched.get("status") != stage:
         launched["status"] = stage
-        launched.setdefault("recording_started_at", datetime.now(timezone.utc).isoformat())
+        if verified:
+            launched.setdefault("recording_started_at", datetime.now(timezone.utc).isoformat())
+            launched.pop("failure_signal", None)
+        else:
+            launched.setdefault("capture_initializing_at", datetime.now(timezone.utc).isoformat())
         await save_state()
         await activity(chat_id, stage, meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:{stage}")
         key = "recording_started" if verified else "capture_unconfirmed"
@@ -3890,6 +3958,9 @@ async def recording_started(
 
 async def notify_capture_progress(chat_id: str, key: str, link: str, event_id: str) -> None:
     try:
+        job = state["launched_events"].get(event_id) or {}
+        if job.get("status") != ("recording" if key == "recording_started" else "capturing"):
+            return
         await asyncio.wait_for(tg_text(chat_id, recording_message(t(chat_id, key), link, event_id)), timeout=30)
     except Exception as exc:
         print(f"capture progress notification failed job={event_id}: {type(exc).__name__}", flush=True)
@@ -3965,6 +4036,7 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
                 raise
             pending_state["duration"] = duration
             pending_state["media_verified"] = True
+            lane_history(state.get("launched_events", {}).get(pending_id))["recorded"] = datetime.now(timezone.utc).isoformat()
             await save_state()
         video_already_delivered = bool((pending_state or {}).get("video_delivered"))
         # Preserve the old accounting identity on retries of recordings whose
@@ -3989,6 +4061,7 @@ async def _process_recording_inner(data: dict[str, Any], raw_path: Path) -> dict
             if pending_state is not None:
                 pending_state["video_delivered"] = True
                 pending_state["video_delivered_at"] = datetime.now(timezone.utc).isoformat()
+                lane_history(state.get("launched_events", {}).get(pending_id)).update(delivered=pending_state["video_delivered_at"], failures=0)
                 pending_state["updated_at"] = datetime.now(timezone.utc).isoformat()
                 await save_state()
             if len(recipients) > 1:

@@ -31,7 +31,19 @@ async function check(port, link) {
         const visibleJoin = page.getByRole('button', { name: joinLabel }).first();
         const verified = await visibleJoin.waitFor({ state: 'visible', timeout: 6500 })
           .then(() => true, () => false);
-        if (verified) return { status: 'verified', reason: 'meet_signed_in_prejoin' };
+        const session = (await context.cookies('https://meet.google.com')).some(c =>
+          ['SID', '__Secure-1PSID', '__Secure-3PSID'].includes(c.name) &&
+          (c.expires < 0 || c.expires > Date.now()/1000));
+        const guest = await page.locator('input[type=text]').first().isVisible();
+        if (verified && session && !guest && await visibleJoin.isEnabled() &&
+            new URL(page.url()).pathname === new URL(link).pathname &&
+            await page.evaluate(() => !!navigator.mediaDevices?.getDisplayMedia && !!window.MediaRecorder)) {
+          return { status: 'verified', reason: 'meet_signed_in_prejoin' };
+        }
+        if (session && await page.getByText(/can't join|cannot join|can’t join|something went wrong/i).first().isVisible()) {
+          return { status: 'inconclusive', reason: 'qa_room_access_or_render_error' };
+        }
+        if (session && guest) return { status: 'inconclusive', reason: 'guest_prejoin' };
       }
     } catch {
       // A room may expire or render slowly while the account is still signed in.
