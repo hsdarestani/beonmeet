@@ -34,5 +34,5 @@ jobs:
             
             src=run('docker','exec','beonmeet-worker-five','cat','dist/bots/GoogleMeetBot.js')
             for i,l in enumerate(src.splitlines()):
-             if re.search(r'pageTerminated|recordingPage|_logger.*(capture|recording)|Participant|mediaRecorder\.start|getDisplayMedia|evaluateTimer|uploadRecording|window.close|\.page\.close|closeButtonsCount|new MediaRecorder|stopTheRecording|screenAppMeetEnd|\.goto\(',l):out(i,l.strip()[:190])
+             if 590<=i<=665 or 1160<=i<=1198:out(i,l.strip()[:190])
             PY
