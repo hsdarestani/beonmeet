@@ -144,6 +144,12 @@ async def run():
         for change in (dict(waiting_since="now"),dict(dispatch_uncertain=True),dict(failure_signal="access_denied"),
                        dict(reassigned_from=WORKERS[2]),dict(capture_initializing_at="now")):
             assert not env["retryable_prejoin"](eid,dict(old,**change))
+        spool=Path(folder)/"123"/eid
+        spool.mkdir(parents=True)
+        assert env["retryable_prejoin"](eid,old)
+        (spool/"partial.webm").touch()
+        assert not env["retryable_prejoin"](eid,old)
+        (spool/"partial.webm").unlink()
         FakeClient.active={w:0 for w in WORKERS}
         env["SHARED_CHROME_MAX_ACTIVE"]=0
         env["_recorder_auth_ready"]=lambda url: True

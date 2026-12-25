@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         patch.object(watch, "run_node", side_effect=probe),
         patch.object(watch.time, "time", return_value=1000),
     ):
-        watch.main()
+        watch.main(parallelism=1)
 
     result = json.loads(status.read_text())["workers"]
     assert result[key(ports[0])]["status"] == "busy"
@@ -83,8 +83,32 @@ with tempfile.TemporaryDirectory() as tmp:
         patch.object(watch, "run_node", return_value=types.SimpleNamespace(returncode=1, stdout="")),
         patch.object(watch.time, "time", return_value=1500),
     ):
-        watch.main()
+        watch.main(parallelism=1)
     result = json.loads(status.read_text())["workers"]
     assert all(row["status"] == "inconclusive" and not row["ready"] for row in result.values())
 
 print("AUTH_WATCHDOG_IDLE_LEASE_VERDICTS_AND_PROOF_TIMESTAMPS_PASS")
+
+# A stalled first browser cannot keep the next healthy browser from publishing.
+import threading
+with tempfile.TemporaryDirectory() as tmp:
+    status = pathlib.Path(tmp)/'status.json'
+    event = threading.Event()
+    def probe_parallel(code, ports):
+        port=ports[0]
+        if port==9126:
+            assert event.wait(5)
+            assert json.loads(status.read_text())['workers'][key(9132)]['ready']
+        elif port==9133:
+            event.set()
+        proof={'status':'verified','reason':'meet_signed_in_prejoin','checked_at':999}
+        return types.SimpleNamespace(returncode=0,stdout=json.dumps({'workers':{key(port):proof}}))
+    with (
+        patch.object(watch, 'config', return_value={'WORKER_AUTH_STATE_FILE':str(status)}),
+        patch.object(watch,'capacity',return_value={'runningJobs':0,'availableSlots':1}),
+        patch.object(watch,'run_node',side_effect=probe_parallel),
+        patch.object(watch.time,'time',return_value=1000),
+    ):
+        watch.main()
+    assert len(json.loads(status.read_text())['workers'])==5
+print("PARALLEL_LANE_PUBLICATION_PASS")

@@ -1,8 +1,8 @@
 name: Verified recorder lifecycle release
 on:
   push:
-    branches: [incident/meet-dec25, main]
-    paths: [.github/workflows/meet-lifecycle.yml, scripts/deploy_meet_lifecycle.py, patches/patch_meet_lifecycle.py]
+    branches: [incident/recorder-guards, main]
+    paths: [.github/workflows/meet-lifecycle.yml, scripts/deploy_recording_reliability.py]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,13 +11,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.ref == 'refs/heads/incident/meet-dec25' || (github.ref == 'refs/heads/main' && (github.event.before == '029e66dc541d08c1924c59059d2c236b7f01bdd6' || github.event_name == 'workflow_dispatch'))
+    if: github.ref == 'refs/heads/incident/recorder-guards' || (github.ref == 'refs/heads/main' && (github.event.before == '06307362c8bac44fabc50eb7a9b9573c7d3f6a2c' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
       - run: |
           python3 tests/meet_lifecycle_test.py
+          python3 tests/recording_evidence_test.py
           python3 tests/worker_auth_monitor_timing_test.py
           python3 tests/five_isolated_workers_dispatch_test.py
           python3 tests/queue_deadline_test.py
@@ -37,19 +38,21 @@ jobs:
             exec 9>/var/lock/pars-vds-bot-deploy.lock
             flock -w 310 9
             release=${{ github.sha }}
-            mode=--stage
-            branch=incident/meet-dec25
-            if [ '${{ github.ref }}' = refs/heads/main ]; then branch=main; mode=--apply; fi
+            mode=--stage-only
+            branch=incident/recorder-guards
+            if [ '${{ github.ref }}' = refs/heads/main ]; then branch=main; mode=install; fi
             git fetch -q origin "$branch"
             test "$(git rev-parse FETCH_HEAD)" = "$release"
             tmp=$(mktemp -d)
             trap 'rm -rf "$tmp"' EXIT
-            for file in scripts/deploy_recording_reliability.py scripts/deploy_meet_lifecycle.py patches/patch_meet_lifecycle.py; do
-              git show "$release:$file" > "$tmp/${file##*/}"
-            done
-            python3 "$tmp/deploy_meet_lifecycle.py" "$release" "$mode"
+            git show "$release:scripts/deploy_recording_reliability.py" > "$tmp/deploy.py"
+            if [ "$mode" = install ]; then
+              python3 "$tmp/deploy.py" "$release" --evidence-guards
+            else
+              python3 "$tmp/deploy.py" "$release" --evidence-guards --stage-only
+            fi
             flock -u 9
-            if [ "$mode" = --apply ]; then
+            if [ "$mode" = install ]; then
               sleep 8
               systemctl start beonmeet-auth-watch.service
               python3 - <<'PY'

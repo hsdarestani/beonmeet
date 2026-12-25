@@ -107,11 +107,21 @@ def main():
     parser.add_argument("release")
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--queue-deadline-only", action="store_true")
+    parser.add_argument("--evidence-guards", action="store_true")
     args = parser.parse_args()
     if run("git", "rev-parse", args.release).decode().strip() != args.release:
         raise RuntimeError("Expected a pinned release SHA")
     files = ("app/main.py",) if args.queue_deadline_only else FILES
     base_release = "57126953f490c88e91be301d9c7ff33a5738ab87" if args.queue_deadline_only else BASE_RELEASE
+    if args.evidence_guards:
+        if args.queue_deadline_only:
+            raise ValueError("Conflicting release targets")
+        base_release = "06307362c8bac44fabc50eb7a9b9573c7d3f6a2c"
+        files = ("app/main.py", "scripts/worker_auth_monitor.py")
+        if hashlib.sha256((ROOT / files[0]).read_bytes()).hexdigest() != "8fe46491b4521be4ccbac76333bc7fc2a3cd813cfe18909c73e5fbe63a3e827a":
+            raise RuntimeError("Unexpected live controller version")
+        if (ROOT / files[1]).read_bytes() != run("git", "show", f"{base_release}:{files[1]}"):
+            raise RuntimeError("Unexpected live watchdog version")
     with tempfile.TemporaryDirectory(prefix=".recording-reliability-stage-", dir=ROOT) as path:
         staging = Path(path)
         stage(args.release, staging, files, base_release)
@@ -148,6 +158,11 @@ def main():
             controller_changed = True
             run("systemctl", "restart", SERVICE)
             wait_for_health()
+            for filename in files:
+                live = (ROOT / filename).read_bytes()
+                if live != (staging / Path(filename).name).read_bytes():
+                    raise RuntimeError("Installed file did not match staging")
+                print("LIVE_SOURCE", filename, hashlib.sha256(live).hexdigest(), flush=True)
             try:
                 with urlopen("http://127.0.0.1:8109/admin/recorder-health", timeout=5):
                     raise RuntimeError("Admin recorder status is unexpectedly public")
