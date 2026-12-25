@@ -40,17 +40,28 @@ jobs:
             for p in (9126,9132,9133,9134,9135):
              d=get(p,'capacity')
              out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
-            names=[n for n in run('docker','ps','--format','{{.Names}}').split() if n.startswith('beonmeet') and re.search('chrome|worker|controller|meeting-bot',n)]
-            if names:out(run('docker','stats','--no-stream','--format','{{.Name}} {{.CPUPerc}} {{.MemUsage}} {{.PIDs}}',*names))
-            for n in names:
-             out(n,run('docker','inspect','-f','{{.RestartCount}} {{.State.StartedAt}} {{range .Mounts}}{{.Destination}} {{end}}',n)[:480])
-             if 'chrome' in n:continue
-             p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','--tail','30000',n],capture_output=True,text=True,errors='replace',timeout=15)
-             lines=sorted((p.stdout+'\n'+p.stderr).splitlines())
-             matches=[i for i,l in enumerate(lines) if re.search('kjm-ajxi-frd|ckc-gbwh-snx|1da478dc-d2cd',l)]
-             out(n,len(lines),len(matches))
-             sig=r'join now|ask to join|waiting for admission|not accepted|admission|join button|prejoin|guest|denied|timed? ?out|error|failed|browser closed|target closed|page crash|redirect|sign in|recording started|participant|click|in.call|ffmpeg|authenticat|not found|net::ERR_[A-Z_]+|connecting|disconnect|cannot|unable|retry|aborted|cancelled|terminated|exception|meet.google.com|accounts.google.com|job started|job ended|upload'
-             if matches or 'worker' in n:
-              events=[(l[11:19],','.join(re.findall(sig,l,re.I))[:100]) for i,l in enumerate(lines) if re.search(sig,l,re.I) and ('06:39'<=l[11:16]<='06:55' or any(abs(i-j)<55 for j in matches[-10:]))]
-              out(n,events[:20],events[-25:])
+            
+            n='beonmeet-worker-five'
+            p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','--tail','500',n],capture_output=True,text=True,errors='replace',timeout=15)
+            for l in sorted((p.stdout+'\n'+p.stderr).splitlines()):
+             if not l or not re.match('2026-',l):continue
+             l=re.sub(r'https?://\S+|\S+@\S+|[a-z]{3}-[a-z]{4}-[a-z]{3}|\S{25,}|[0-9]{6,}','_',l)
+             if re.search('cookie|password|token|key=|authorization|displayname',l,re.I):continue
+             out(l[11:19],re.sub(r'\x1b\[\d+m','',l[31:]).split('{"')[0][:165])
+            for n in [n]+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
+             out(n,run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
+             js="""(async()=>{
+             const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});
+             for(const c of b.contexts())for(const p of c.pages()){
+             const u=new URL(p.url());
+             console.log(['accounts.google.com','meet.google.com','myaccount.google.com'].includes(u.hostname)?u.hostname:'other',u.pathname.includes('challenge'),/^\\/[a-z]{3}-/.test(u.pathname),await p.evaluate(()=>{
+             const t=document.body.innerText.toLowerCase(),a=Array.from(document.querySelectorAll('button,[role=button]')).filter(e=>e.getClientRects().length).map(e=>(e.ariaLabel||e.innerText||'').toLowerCase());
+             return {lang:document.documentElement.lang,buttons:a.length,avatar:document.querySelector('[data-avatar-count]')?.getAttribute('data-avatar-count'),signals:['join now','ask to join','asking to join','leave call','sign in','denied','let you in','try again','cannot join',"can't join",'raise hand','microphone','join anyway','switch here','not allowed','got it','dismiss','join the call','waiting','permission'].filter(k=>t.includes(k)||a.some(x=>x.includes(k)))}
+             }).catch(()=>false))}
+             process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""
+             try:out(n,run('docker','exec',n,'timeout','10','node','-e',js)[:650])
+             except:out('timeout')
+            src=run('docker','exec','beonmeet-worker-five','cat','dist/bots/GoogleMeetBot.js')
+            for i,l in enumerate(src.splitlines()):
+             if re.search('waitTimeout|participantCount|waitForParticipants|knockConfirmed|guest|TRUSTED|TIMEOUT|MODERN_IN|captureBytes|recording-started|join now|ask to join|retryDelay',l,re.I):out(i,l.strip()[:165])
             PY
