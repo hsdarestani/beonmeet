@@ -48,13 +48,9 @@ jobs:
              out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
             for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
              if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             d=json.loads(run('docker','inspect',n))[0]
-             env=dict(i.split('=',1) for i in d['Config']['Env'] if '=' in i)
-             out('callback_presence',n,{k:bool(env.get(k)) for k in ('CONTROLLER_RECORDING_STARTED_URL','CONTROLLER_WAITING_FOR_ADMISSION_URL','CONTROLLER_UPLOAD_URL','CONTROLLER_STREAM_UPLOAD_URL','INTERNAL_SECRET')})
             out('QA',get(9190,'health'))
             out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
-            out('browser2',run('docker','exec','beonmeet-isolated-worker-2','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
+            out('browser5',run('docker','exec','beonmeet-isolated-worker-5','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
             import pathlib
             for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
              out('monitor',k,v.get('failures'),v.get('resources'))
