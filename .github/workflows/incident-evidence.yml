@@ -1,0 +1,56 @@
+name: Recorder incident evidence
+on:
+  push:
+    branches: [incident/meet-dec25]
+    paths: [.github/workflows/incident-evidence.yml]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 3m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            python3 - <<'PY'
+            import json,subprocess as s,time,re,os,shutil,urllib.request as u,collections
+            def run(*a):
+             p=s.run(a,capture_output=True,text=True,timeout=18,errors='replace')
+             return p.stdout if not p.returncode else ''
+            def out(*a):print('BOM25',*a,flush=True)
+            out(time.strftime('%FT%TZ',time.gmtime()),os.getloadavg(),shutil.disk_usage('/').free,run('free','-m'),bool(run('getent','hosts','meet.google.com')))
+            def get(port,path):
+             try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
+             except:return {}
+            h=get(8109,'health')
+            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
+            try:
+             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
+            except:out('no state')
+            for p in (9126,9132,9133,9134,9135):
+             d=get(p,'capacity')
+             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
+            names=[n for n in run('docker','ps','--format','{{.Names}}').split() if n.startswith('beonmeet') and re.search('chrome|worker|controller|meeting-bot',n)]
+            if names:out(run('docker','stats','--no-stream','--format','{{.Name}} {{.CPUPerc}} {{.MemUsage}} {{.PIDs}}',*names))
+            for n in names:
+             out(n,run('docker','inspect','-f','{{.RestartCount}} {{.State.StartedAt}} {{range .Mounts}}{{.Destination}} {{end}}',n)[:480])
+             if 'chrome' in n:continue
+             p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','--tail','30000',n],capture_output=True,text=True,errors='replace',timeout=15)
+             lines=sorted((p.stdout+'\n'+p.stderr).splitlines())
+             matches=[i for i,l in enumerate(lines) if re.search('kjm-ajxi-frd|ckc-gbwh-snx|1da478dc-d2cd',l)]
+             out(n,len(lines),len(matches))
+             sig=r'join now|ask to join|waiting for admission|not accepted|admission|join button|prejoin|guest|denied|timed? ?out|error|failed|browser closed|target closed|page crash|redirect|sign in|recording started|participant|click|in.call|ffmpeg|authenticat|not found|net::ERR_[A-Z_]+|connecting|disconnect|cannot|unable|retry|aborted|cancelled|terminated|exception|meet.google.com|accounts.google.com|job started|job ended|upload'
+             if matches or 'worker' in n:
+              events=[(l[11:19],','.join(re.findall(sig,l,re.I))[:100]) for i,l in enumerate(lines) if re.search(sig,l,re.I) and ('06:39'<=l[11:16]<='06:55' or any(abs(i-j)<55 for j in matches[-10:]))]
+              out(n,events[:20],events[-25:])
+            PY
