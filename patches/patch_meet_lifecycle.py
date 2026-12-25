@@ -116,7 +116,15 @@ def patch(source):
     lines[225] += """                await signalStage('entry_unconfirmed');
                 throw new error_1.WaitingAtLobbyRetryError('Guest prejoin blocked', '', false, 0);
 """
-    lines[596] += """
-            if (deadPage) await signalStage('browser_failure');
-"""
-    return ''.join(lines).encode()
+    result = ''.join(lines).encode()
+    verify_scope(result)
+    return result
+
+
+def verify_scope(result):
+    marker = b"const evaluateCapture = recordingPage.evaluate("
+    if result.count(marker) != 1:
+        raise ValueError("Missing or ambiguous capture boundary")
+    browser = result.split(marker)[1].split(b"await Promise.race([evaluateCapture")[0]
+    if any(key in browser for key in (b"deadPage", b"signalStage", b"interruptLobby", b"ownedPage")):
+        raise ValueError("Node lifecycle reference leaked into browser capture")

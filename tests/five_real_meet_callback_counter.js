@@ -41,7 +41,7 @@ http.createServer((req,res)=>{
       const data=JSON.parse(text||'{}');
       const id=acceptId(data);
       if(!id)return reply(res,403);
-      if(isStart)started.add(id);
+      if(isStart){if(Number(data.captureBytes)>0)started.add(id);}
       else if(isWait)waiting.add(id);
       else uploaded.add(id);
       reply(res,200,isStart?{ok:true,recording_limit_seconds:null}:{ok:true});
