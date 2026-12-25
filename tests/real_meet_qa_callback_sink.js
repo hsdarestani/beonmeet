@@ -5,7 +5,7 @@
 'use strict';
 const http=require('http'),fs=require('fs'),path=require('path');
 fs.mkdirSync('/qa',{recursive:true});
-let start=0, waiting=0, uploaded=0;
+let joined=false,stage="",start=0, waiting=0, uploaded=0;
 function note(type){
  fs.appendFileSync('/qa/status.jsonl',JSON.stringify({type,at:Date.now()})+'\n');
 }
@@ -16,12 +16,24 @@ function done(res,code,data){
 http.createServer((req,res)=>{
  try{
  if(req.method==='GET'&&req.url==='/health'){
-   return done(res,200,{ok:true,start,waiting,uploaded});
+   return done(res,200,{ok:true,start,waiting,uploaded,joined,stage});
  }
  if(req.method!=='POST')return done(res,405,{ok:false});
  const url=req.url||'';
  if(url.includes('recording-started')){
-   start++;note('recording_started');req.resume();return done(res,200,{ok:true,recording_limit_seconds:null});
+   let raw='';
+   req.on('data', chunk=>{ raw+=chunk; if(raw.length>16000)req.destroy(); });
+   req.on('end',()=>{
+     try {
+       const data=JSON.parse(raw);
+       if(data.userId!=='qa_lane_2')return done(res,403);
+       if(data.stage==='joined')joined=true;
+       if(/^(joined|access_denied|entry_unconfirmed|authentication_required|navigation_failure|admission_timeout|browser_failure)$/.test(data.stage))stage=data.stage;
+       if(Number(data.captureBytes)>0){start++;note('persisted_chunk');}
+       done(res,200,{ok:true,recording_limit_seconds:35});
+     }catch{done(res,400);}
+   });
+   return;
  }
  if(url.includes('waiting-for-admission')){
    waiting++;note('waiting_for_admission');req.resume();return done(res,200);

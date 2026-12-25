@@ -1,8 +1,14 @@
 name: One real Google Meet recorder E2E canary without customer effects
 on:
   push:
-    branches: [feat/five-isolated-local-recorders-20261122]
+    branches: [incident/meet-canary]
     paths: [.github/workflows/qa-one-real-meet-e2e.yml]
+  workflow_dispatch:
+  schedule:
+    - cron: '21 1 * * *'
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -28,16 +34,17 @@ jobs:
             set -eu
             cd /opt/beonmeet
             SHA=${{ github.sha }}
-            git fetch -q origin feat/five-isolated-local-recorders-20261122
-            script=$(mktemp /tmp/real-meet-qa.XXXXXXXX.py)
-            sink=$(mktemp /tmp/qa-callback-sink.XXXXXXXX.js)
-            trap 'rm -f "$script" "$sink"' EXIT
-            git show "$SHA:scripts/run_one_real_meet_qa.py" > "$script"
-            git show "$SHA:tests/real_meet_qa_callback_sink.js" > "$sink"
-            chmod 644 "$sink"
-            python3 -m py_compile "$script"
-            python3 "$script" "$sink"
-
-# Recheck real Google Meet callback media track metadata after file-validation failure.
-
-# Third QA pass: validate AV tracks and duration even when a silent test room makes file tiny.
+            branch=main
+            if [ '${{ github.ref }}' = refs/heads/incident/meet-canary ]; then branch=incident/meet-canary; fi
+            git fetch -q origin "$branch"
+            test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            git show "$SHA:scripts/run_one_real_meet_qa.py" > "$tmp/probe.py"
+            git show "$SHA:app/recording_handoff.py" > "$tmp/recording_handoff.py"
+            git show "$SHA:tests/real_meet_qa_callback_sink.js" > "$tmp/sink.js"
+            chmod 644 "$tmp/sink.js"
+            lane=$(( $(date -u +%s) / 86400 % 5 + 1 ))
+            if [ "$branch" = incident/meet-canary ]; then lane=1; fi
+            echo "QA_BROWSER_LANE $lane"
+            QA_LANE="$lane" python3 "$tmp/probe.py" "$tmp/sink.js"
