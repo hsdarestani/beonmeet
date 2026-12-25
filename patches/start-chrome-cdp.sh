@@ -21,6 +21,30 @@ fi
 Xvfb "$DISPLAY" -screen 0 "${XVFB_SCREEN_SIZE}x24" -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
 xvfb_pid="$!"
 
+# A running Xvfb process can still be initializing. Require a real X11
+# handshake before Chrome starts, and fail closed if our display exits.
+timeout 16s python3 - "$xvfb_pid" <<'DISPLAY_READY'
+import ctypes
+import os
+import sys
+import time
+
+x11 = ctypes.CDLL('libX11.so.6')
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+for attempt in range(120):
+    os.kill(int(sys.argv[1]), 0)
+    display = x11.XOpenDisplay(None)
+    if display:
+        x11.XCloseDisplay(display)
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit('Xvfb did not accept connections within 12 seconds')
+DISPLAY_READY
+kill -0 "$xvfb_pid"
+
 cat >/tmp/chrome-cdp-nginx.conf <<EOF
 pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
