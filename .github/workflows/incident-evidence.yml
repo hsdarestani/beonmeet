@@ -48,8 +48,7 @@ jobs:
              out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
             for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
              if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             d=s.run(['docker','logs','-t','--since','2026-12-25T11:42:35Z',n],capture_output=True,text=True,errors='replace',timeout=15)
-             out(n,'production assignments since release',len(re.findall('meeting job accepted',d.stdout+d.stderr,re.I)))
-            out('controller failed jobs since release',len(re.findall('recording terminal failure',run('journalctl','-u','beonmeet-controller','--since','2026-12-25 11:42:35','--no-pager'))))
+            out('QA',get(9190,'health'))
+            out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
+            out('browser2',run('docker','exec','beonmeet-isolated-worker-2','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
             PY
