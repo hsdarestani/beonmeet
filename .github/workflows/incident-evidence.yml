@@ -41,31 +41,28 @@ jobs:
              d=get(p,'capacity')
              out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
             
-            import pathlib
-            for n in ['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]:
-             pid=int(run('docker','inspect','-f','{{.State.Pid}}',n))
-             base=pathlib.Path(f'/proc/{pid}/root/sys/fs/cgroup')
-             out(n,[(k,(base/k).read_text().split()[0]) for k in ('pids.max','pids.current','memory.max','memory.current')])
-            out('admin gate',run('git','rev-parse','--short','HEAD'))
-            out('sha',run('sha256sum','.five-slot-pilot-backup-20261119T084038/GoogleMeetBot.overlay.js'))
-            for l in run('docker','logs','-t','--since','2026-12-25T11:24:00Z','beonmeet-worker-five').splitlines()[-12:]:
-             out(l[11:19],re.findall('crashed|timed out|error|closed|accepted|waiting|failed|connecting|retry|click|denied|joined|admission|participant|unconfirmed|disconnect|recording',l,re.I))
             import fcntl
             with open('data/worker-auth-9132.lock','rb') as lock:
              fcntl.flock(lock,fcntl.LOCK_EX)
-             if get(9132,'capacity')['data']['runningJobs']==0:
-              js="""(async()=>{
-              const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});
-              const p=await b.contexts()[0].newPage()
-              try{
-              for(const url of ['https://myaccount.google.com/','https://meet.google.com/']){
-              const resp=await p.goto(url,{waitUntil:'domcontentloaded',timeout:14000})
-              await p.waitForTimeout(3000)
-              const u=new URL(p.url())
-              console.log(resp.status(),u.hostname,/challenge/i.test(u.pathname),await p.evaluate(()=>{
-              const t=document.body.innerText.toLowerCase();
-              return JSON.stringify({lang:document.documentElement.lang,login:!!document.querySelector('input[type=email],input[type=password]'),signals:['sign in','denied','try again','cannot join',"can't join",'not allowed','got it','dismiss','create account','sign out','verify','unusual','error','invalid','wrong','cookies','password','security','expired','check your','account recovery','manage your google account','your google account','not supported','new meeting','enter a code','something went','logged out'].filter(k=>t.includes(k))})
-              }))}}finally{await p.close()}
-              process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""
-             out('lane2',run('docker','exec','beonmeet-isolated-worker-2','timeout','16','node','-e',js))
+             assert get(9132,'capacity')['data']['runningJobs']==0
+             js="""(async()=>{
+             const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});
+             const c=b.contexts()[0],p=await c.newPage()
+             try{
+             const room=require('fs').readFileSync(0,'utf8')
+             const resp=await p.goto(room,{waitUntil:'domcontentloaded',timeout:14000})
+             await p.waitForTimeout(6000)
+             const u=new URL(p.url())
+             console.log(resp.status(),u.hostname,u.pathname===new URL(room).pathname,(await c.cookies('https://meet.google.com')).some(x=>['SID','__Secure-1PSID','__Secure-3PSID'].includes(x.name)&&(x.expires<0||x.expires>Date.now()/1000)),await p.evaluate(()=>{
+             const t=document.body.innerText.toLowerCase();
+             return JSON.stringify({lang:document.documentElement.lang,guest:!!document.querySelector('input[type=text]'),signals:['sign in','denied','try again','cannot join',"can't join",'join now','ask to join','not allowed','got it','dismiss','create account','sign out','verify','unusual','error','invalid','wrong','cookies','password','security','expired','check your','account recovery','manage your google account','your google account','not supported','new meeting','enter a code','something went','logged out'].filter(k=>t.includes(k))})
+             }))
+             const btn=p.getByRole('button',{name:/^(ask to join|join now|sign in|try again)$/i}).first()
+             if(await btn.isVisible())await btn.screenshot({path:'/tmp/bom25-status.png',timeout:1800})
+             }finally{await p.close()}
+             process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""
+             room=json.load(open('.five-isolated-runtime/qa_meet_links.json'))['links'][1]
+             assert re.fullmatch('https://meet.google.com/[a-z]{3}-[a-z]{4}-[a-z]{3}',room)
+             d=s.run(['docker','exec','-i','beonmeet-isolated-worker-2','timeout','30','node','-e',js],capture_output=True,text=True,input=room)
+             out('lane2',d.stdout[:400],run('docker','exec','beonmeet-isolated-worker-2','sha256sum','/tmp/bom25-status.png'))
             PY
