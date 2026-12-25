@@ -2,7 +2,7 @@ name: One real Google Meet recorder E2E canary without customer effects
 on:
   push:
     branches: [incident/meet-canary]
-    paths: [.github/workflows/qa-one-real-meet-e2e.yml]
+    paths: [.github/workflows/qa-one-real-meet-e2e.yml, scripts/run_one_real_meet_qa.py]
   workflow_dispatch:
   schedule:
     - cron: '21 1 * * *'

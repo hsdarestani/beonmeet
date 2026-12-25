@@ -45,6 +45,14 @@ def canary(sink_script):
  DIR=pathlib.Path(tempfile.mkdtemp(prefix='.five-real-qa-',dir=ROOT))
  os.chmod(DIR,0o700)
  os.chown(DIR,1001,1001)
+ # Log exception categories from the scratch canary only. Never log page text.
+ source=pathlib.Path(overlay).read_text()
+ marker="this._logger.warn('Recording page evaluation ended;"
+ assert source.count(marker)==1
+ diagnostic=r"""console.warn('QA_CAPTURE_EXCEPTION',String(error?.message||error).split('\n')[0].replace(/https?:\/\/[^ ]+/g,'[url]').slice(0,180));"""
+ overlay=DIR/'qa.js'
+ overlay.write_text(source.replace(marker,diagnostic+marker))
+ overlay.chmod(0o644)
  docker('run','-d','--name','beonmeet-qa-sink','--network','beonmeet-single',
         '--memory=300m','--cpus=.25','--pids-limit=90',
         '-p',f'127.0.0.1:{SINK_PORT}:3030',
@@ -116,6 +124,9 @@ def canary(sink_script):
    print('REAL_MEET_CANARY_RECORDING_UPLOAD_RECEIVED',flush=True)
    break
   if i%6==0:print('REAL_MEET_CANARY_MONITOR',i,'started',started,'admission_waits',sink.get('waiting'),'uploaded',sink.get('uploaded'),flush=True)
+  if i>2:
+   current=get(f'http://127.0.0.1:{PORT}/capacity')
+   if (current.get('data') or current).get('runningJobs')==0:break
   time.sleep(4)
  assert sink.get("joined"), "No positive admission evidence"
  assert started,'Google Meet recording never reached started callback'
@@ -168,6 +179,8 @@ if __name__=='__main__':
      if 'beonmeet-qa-worker-2' in CREATED:
       logs=subprocess.run(['docker','logs','--tail','100','beonmeet-qa-worker-2'],capture_output=True,text=True,timeout=12)
       for line in (logs.stdout+logs.stderr).splitlines():
+       if 'QA_CAPTURE_EXCEPTION' in line:
+        print('QA_CAPTURE_EXCEPTION',line.split('QA_CAPTURE_EXCEPTION')[-1][:190],flush=True)
        tags=re.findall(r'error|failed|ReferenceError|TypeError|not defined|click|pre-join|entering|capture|recording|upload|closed|crash|timeout|denied|joined|lobby|waiting|retry',line,re.I)
        if tags:print('QA_OBSERVATION',tags[:8],flush=True)
      cleanup()

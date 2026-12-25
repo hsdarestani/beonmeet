@@ -54,6 +54,7 @@ jobs:
           python3 tests/shared_chrome_admission_gate_test.py
           python3 tests/worker_auth_guard_test.py
           python3 tests/meet_lifecycle_test.py
+          node tests/qa_sink_test.js
           python3 tests/worker_auth_monitor_timing_test.py
           python3 tests/concurrent_credit_reservation_test.py
           python3 tests/concurrent_handoff_test.py
