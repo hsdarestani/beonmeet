@@ -22,12 +22,9 @@ jobs:
             set -eu
             cd /opt/beonmeet
             python3 - <<'PY'
-            import subprocess as s,collections,re,json
-            d=s.run(['docker','logs','-t','--since','2026-12-25T11:53:00Z','--until','2026-12-25T12:31:30Z','beonmeet-isolated-chrome-5'],capture_output=True,text=True)
-            lines=(d.stdout+d.stderr).splitlines()
-            c=collections.Counter()
-            for l in lines:
-             for m in re.findall(r'profile appears to be in use|singleton|lock file|locked|already running|permission denied|zygote|no space|failed to start|segmentation fault|fatal|failed to create|resource temporarily unavailable|unable to open|socket|unreachable|connection refused|failed to launch|out of memory|server is already active|crash|address already in use',l,re.I):c[m]+=1
-            print('BOM25 browser5',len(lines),c)
-            for l in list(dict.fromkeys(re.sub(r'[0-9]+','N',l[31:]) for l in lines if re.search('error|lock|failed|exiting',l,re.I) and not re.search('https?|@|dbus|webgl|token|key|secret|password|service_account',l,re.I)))[:8]:print('BOM25 browser5',l[:180])
+            import subprocess as s,json
+            for n in ['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]:
+             d=json.loads(s.check_output(['docker','inspect',n]))[0]
+             print('BOM25 browser5',n,d['Path'],[i for i in d['Args'] if i.endswith('.sh')],d['RestartCount'])
+             print('BOM25 browser5',s.check_output(['docker','exec',n,'sh','-c','which xdpyinfo || which xset || true; ls /usr/local/bin/*chrome*; cat /tmp/xvfb.log | head -3'],text=True))
             PY
