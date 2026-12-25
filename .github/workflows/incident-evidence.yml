@@ -41,23 +41,18 @@ jobs:
              d=get(p,'capacity')
              out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
             
-            for n in ['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]:
-             d=json.loads(run('docker','inspect',n))[0]
-             out(n,{k:d['HostConfig'][k] for k in ('ShmSize','Memory','MemorySwap','PidsLimit','NanoCpus')},[m['Source'].split('/')[-1] for m in d['Mounts']],run('docker','exec',n,'cat','/sys/fs/cgroup/memory.events','/sys/fs/cgroup/pids.events').split(),run('docker','exec',n,'df','-h','/dev/shm').split()[-6:])
-             p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','--tail','10000',n],capture_output=True,text=True,errors='replace',timeout=15)
-             lines=(p.stdout+p.stderr).splitlines()
-             tags=r'out of memory|resource temporarily unavailable|no space left|cannot allocate|SIG[A-Z]{3,}|crash|gpu process|zygote|fatal|oom|killed|renderer|dns|timed out|segmentation fault|bad_alloc|thread creation|bus error'
-             out(n,len(lines),collections.Counter(x for l in lines for x in re.findall(tags,l,re.I)).most_common(15),[(l[:19],re.findall(tags,l,re.I)) for l in lines if re.search(tags,l,re.I) and ('06:38'<l[11:16]<'06:45' or '11:23'<=l[11:16]<'11:26')][:12])
-            for l in run('journalctl','-k','--since','2026-12-25 06:35:00','--no-pager').splitlines():
-             if re.search('oom.kill|out of memory|killed process|segfault',l,re.I):out(l[:15],re.findall('oom.kill|out of memory|killed process|segfault|chrome|node|renderer',l,re.I))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             out(n,run('docker','inspect','-f','{{range .Mounts}}{{.Source}} {{end}}',n))
-            out(run('systemctl','list-timers','--all','--no-pager').split('NEXT')[0][:50])
-            for l in run('systemctl','list-timers','--all','--no-pager').splitlines():
-             if 'beonmeet' in l:out(l)
-            for l in run('docker','logs','-t','--since','2026-12-25T11:24:00Z','beonmeet-worker-five').splitlines()[-24:]:
-             out(l[11:19],re.findall('crashed|timed out|error|closed|accepted|waiting|failed|connecting|retry|click|denied|joined|admission|participant|unconfirmed|disconnect|recording',l,re.I))
-            src=run('docker','exec','beonmeet-worker-five','cat','dist/bots/GoogleMeetBot.js')
-            for i,l in enumerate(src.splitlines()):
-             if 349<=i<=378 or 520<=i<=572 or 'notifyRecordingController(' in l:out(i,l.strip()[:165])
+            for n in ['beonmeet-chrome-single','beonmeet-isolated-chrome-3']:
+             p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z',n],capture_output=True,text=True,errors='replace',timeout=15)
+             for l in (p.stdout+p.stderr).splitlines():
+              if re.search('Resource temporarily unavailable|pthread_create|fork failed|out of memory|zygote.*failed',l,re.I):out(l.split('http')[0][:165])
+             out(n,run('docker','exec',n,'cat','/sys/fs/cgroup/pids.current','/sys/fs/cgroup/pids.events'))
+            for l in run('journalctl','-u','beonmeet-controller','--since','2026-12-25 06:35:00','--no-pager').splitlines():
+             for code in ('kjm-ajxi-frd','ckc-gbwh-snx','1da478dc-d2cd'):
+              if code in l:out(l[:15],code[:3],re.findall('fail|worker|join|premium|free|record|dispatch|idle|queue',l,re.I))
+            p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','beonmeet-worker-five'],capture_output=True,text=True,errors='replace',timeout=15)
+            for l in sorted((p.stdout+p.stderr).splitlines()):
+             if 'ckc-gbwh-snx' in l or 'kjm-ajxi-frd' in l or 'crash' in l.lower() or l[11:16]>'11:24':
+              out(l[:19], 'A' if 'kjm-ajxi-frd' in l else 'B' if 'ckc-gbwh-snx' in l else '-',re.findall('page crashed|crash|timeout|closed|error|failed|join|click|participant|denied|retry|disconnect|record|unconfirmed|admission',l,re.I)[:8])
+            out('active watcher',run('systemctl','show','beonmeet-auth-watch.service','-p','TimeoutStartUSec','-p','ExecMainStatus'))
+            out('files',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
             PY
