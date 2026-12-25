@@ -52,30 +52,9 @@ jobs:
             out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
             out('browser2',run('docker','exec','beonmeet-isolated-worker-2','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
             import pathlib
+            for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+             out('monitor',k,v.get('failures'),v.get('resources'))
             for f in pathlib.Path('.five-isolated-runtime').glob('qa_real_meet_lane_*.json'):
              d=json.loads(f.read_text())
              out('decoded',d.get('lane'),d.get('checked_at'),d.get('duration_seconds'),d.get('size_bytes'))
-            PY
-            .venv/bin/python - <<'PY'
-            import os,json,pathlib,sqlite3,sys
-            cfg=dict(line.split('=',1) for line in open('.env').read().splitlines() if '=' in line and not line.startswith('#'))
-            try:
-             if cfg.get('DATABASE_URL'):
-              import psycopg
-              conn=psycopg.connect(cfg['DATABASE_URL'].strip('"'),connect_timeout=4,options='-c default_transaction_read_only=on')
-              param='%s'
-             else:
-              file=pathlib.Path(cfg.get('BEONMEET_DB_PATH','data/beonmeet.db'))
-              conn=sqlite3.connect('file:'+str(file)+'?mode=ro',uri=True)
-              param='?'
-             state=json.load(open('data/state.json'))
-             for label,room in [('A','kjm-ajxi-frd'),('B','ckc-gbwh-snx')]:
-              jobs=[(eid,j) for eid,j in state.get('failed_recordings',{}).items() if room in str(j.get('meeting_link','')) and j.get('failed_at','').startswith('2026-12-25')]
-              print('BOM25',label,'failure records',len(jobs))
-              for eid,j in jobs:
-               args=(str(j['chat_id']),'2026-12-25%')
-               for what,query in [('delivered','SELECT count(*) FROM recordings WHERE telegram_id=? AND created_at LIKE ? AND meet_url LIKE ?'),('all_recording_debits','SELECT count(*),coalesce(sum(seconds_delta),0) FROM credit_entries WHERE telegram_id=? AND created_at LIKE ? AND kind=\'recording\'')]:
-                print('BOM25',label,what,conn.execute(query.replace('?',param),args+(('%'+room+'%',) if what=='delivered' else ())).fetchone())
-               print('BOM25',label,'notified',bool(j.get('notified')),'pending',eid in state['pending_deliveries'],'completed',eid in state['completed_deliveries'])
-            except Exception as exc:print('BOM25 wallet_read',type(exc).__name__)
             PY
