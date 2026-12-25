@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Refresh authentication evidence on idle persistent browser profiles."""
 import fcntl
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import pathlib
@@ -92,12 +94,16 @@ def browser_resources(port):
 
 
 def can_recover(row, now):
-    return (row.get("reason") in {"probe_timeout", "browser_connection_failed", "browser_context_missing"}
+    resources = row.get("resources", {})
+    pressure = resources.get("ram_mb", 0) > .8 * resources.get("max_mb", 1)
+    rendering = row.get("reason") in {"qa_room_access_or_render_error", "google_account_check_unconfirmed"}
+    browser = row.get("reason") in {"probe_timeout", "browser_connection_failed", "browser_context_missing"}
+    return ((browser or (pressure and rendering))
             and row["running_jobs"] == 0 and row["failures"] >= 3
             and now - row["last_restart"] >= 1800 and row["restart_streak"] < 2)
 
 
-def main():
+def main(parallelism=2):
     values = config()
     status_path = pathlib.Path(values.get("WORKER_AUTH_STATE_FILE") or
                                (values.get("BEONMEET_DATA_DIR") or str(ROOT / "data")) + "/worker-auth-readiness.json")
@@ -110,19 +116,22 @@ def main():
     last_repair = int(old.get("last_repair_at") or 0)
     status_path.parent.mkdir(parents=True, exist_ok=True)
     due = []
-    def persist():
-        atomic_write(status_path, {"workers": workers, "last_repair_at": last_repair})
-
+    publish = threading.Lock()
     # Each lane gets its own bounded subprocess and lease. An invalid or hung
     # lane must not discard successful proof for four otherwise usable lanes.
     # Publish successful results immediately and release that lane's lock.
-    for port in PORTS:
+    def scan(port):
         key = f"http://127.0.0.1:{port}"
-        previous_row = workers.get(key) or {}
+        previous_row = previous.get(key) or {}
+        try:
+            for field in ("checked_at","last_verified_at","verdict_since","failures","last_restart","restart_streak","restarts"):
+                int(previous_row.get(field) or 0)
+        except (ValueError,TypeError,AttributeError):
+            previous_row = {}
         checked = int(previous_row.get("checked_at") or 0)
         verified = int(previous_row.get("last_verified_at") or (checked if previous_row.get("ready") is True else 0))
         verdict = str(previous_row.get("verdict") or ("verified" if previous_row.get("ready") is True else "inconclusive"))
-        row = workers[key] = {
+        row = {
             "status": verdict, "verdict": verdict,
             "reason": str(previous_row.get("reason") or "no_current_proof"),
             "ready": verdict == "verified", "checked_at": checked,
@@ -132,6 +141,11 @@ def main():
             **{name: int(previous_row.get(name) or 0) for name in
                ("failures", "last_restart", "restart_streak", "restarts")},
         }
+        def persist():
+            with publish:
+                workers[key] = row.copy()
+                atomic_write(status_path, {"workers": workers, "last_repair_at": last_repair})
+
         filename = status_path.with_name(f"worker-auth-{port}.lock")
         with filename.open("ab") as descriptor:
             os.fchmod(descriptor.fileno(), 0o644)
@@ -140,7 +154,7 @@ def main():
             except BlockingIOError:
                 row.update(status="busy", ready=False)
                 persist()
-                continue
+                return
             try:
                 cap = capacity(port)
                 row["running_jobs"] = int(cap["runningJobs"])
@@ -148,7 +162,7 @@ def main():
             except (OSError, ValueError, KeyError, TypeError):
                 row.update(status="unavailable", ready=False, reason="worker_capacity_unreachable")
                 persist()
-                continue
+                return
             if status_path.is_relative_to(ROOT):
                 try:
                     usage = browser_resources(port)
@@ -161,20 +175,20 @@ def main():
                 except (ValueError, OSError, subprocess.SubprocessError, IndexError):
                     row.update(status="unavailable", ready=False, reason="browser_metrics_unavailable")
                     persist()
-                    continue
+                    return
                 if not busy and (usage["limit"] - usage["tasks"] < 100 or usage["limit"] < 450):
                     row.update(status="unavailable", ready=False, reason="browser_task_pressure")
                     persist()
-                    continue
+                    return
             if busy:
                 row.update(status="busy", ready=False)
                 persist()
-                continue
+                return
             age = int(time.time()) - checked
             interval = {"verified": REFRESH_AFTER, "reauthentication_required": REAUTH_RECHECK_AFTER}.get(verdict, RETRY_AFTER)
             if 0 <= age < interval:
                 persist()
-                continue
+                return
             row.update(status="checking", ready=False)
             persist()
             due.append(port)
@@ -220,6 +234,9 @@ def main():
                     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):
                         row["reason"] = "browser_restart_failed"
             persist()
+
+    with ThreadPoolExecutor(max_workers=parallelism) as pool:
+        list(pool.map(scan, PORTS))
 
     totals = {status: sum(row["status"] == status for row in workers.values())
               for status in ("verified", "busy", "inconclusive", "unavailable", "reauthentication_required")}

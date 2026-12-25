@@ -1362,16 +1362,19 @@ def retryable_prejoin(eid: str, job: dict) -> bool:
             or eid in state["pending_deliveries"] or eid in state["completed_deliveries"]
             or not job.get("worker_url") or not eid.startswith("manual-")):
         return False
-    # Even an empty or ambiguous spool folder may indicate partial capture.
+    # The uploader creates its folder before Meet navigation. Require either
+    # no folder or an exact, real, completely empty per-job folder.
     component = lambda value: re.sub(r"[^a-zA-Z0-9_-]", "_", str(value))
     folder = RECORDING_ROOT / component(job["chat_id"]) / component(eid)
     try:
+        if folder.resolve() != folder:
+            return False
         folder.lstat()
+        return folder.is_dir() and next(folder.iterdir(), None) is None
     except FileNotFoundError:
         return True
-    except OSError:
+    except (OSError, RuntimeError):
         return False
-    return False
 
 
 async def reconcile_recordings_loop() -> None:
@@ -3973,7 +3976,8 @@ async def recording_started(
             return {"ok": True, "duplicate": True}
         if signal == "joined":
             launched.pop("failure_signal", None)
-            lane_history(launched)["entry"] = datetime.now(timezone.utc).isoformat()
+            launched.setdefault("joined_at", datetime.now(timezone.utc).isoformat())
+            lane_history(launched)["entry"] = launched["joined_at"]
         else:
             launched["failure_signal"] = signal
             history = lane_history(launched)
@@ -3995,7 +3999,12 @@ async def recording_started(
                     launched["reserved_seconds"] = int(current) + additional
                     await save_state()
         return {"ok": True, "recording_limit_seconds": launched.get("reserved_seconds")}
-    verified = int(data.get("captureBytes") or 0) > 0
+    if int(data.get("captureBytes") or 0) > 0:
+        launched["chunk_persisted"] = True
+    # The guarded local overlay reports actual entry and persisted data
+    # independently. Either callback may arrive first or be replayed.
+    require_entry = WORKER_AUTH_GUARD_ENABLED and launched.get("worker_url") in {*FREE_WORKER_URLS, *PREMIUM_WORKER_URLS}
+    verified = launched.get("chunk_persisted") and (not require_entry or launched.get("joined_at"))
     stage = "recording" if verified else "capturing"
     if launched.get("status") != "recording" and launched.get("status") != stage:
         launched["status"] = stage
@@ -4007,7 +4016,10 @@ async def recording_started(
         await save_state()
         await activity(chat_id, stage, meet_url=launched.get("meet_url"), job_id=event_id, event_key=f"job:{event_id}:{stage}")
         key = "recording_started" if verified else "capture_unconfirmed"
-        asyncio.create_task(notify_capture_progress(chat_id, key, launched.get("meet_url"), event_id))
+        if verified or not require_entry or launched.get("joined_at"):
+            asyncio.create_task(notify_capture_progress(chat_id, key, launched.get("meet_url"), event_id))
+    elif not verified:
+        await save_state()
     return {"ok": True, "recording_limit_seconds": launched.get("reserved_seconds")}
 
 
