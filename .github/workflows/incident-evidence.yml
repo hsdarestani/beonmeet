@@ -8,7 +8,7 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 13
     steps:
       - uses: appleboy/ssh-action@v1
         with:
@@ -17,44 +17,18 @@ jobs:
           username: root
           password: ${{ secrets.PASS }}
           timeout: 25s
-          command_timeout: 5m
+          command_timeout: 11m
           script: |
             set -eu
             cd /opt/beonmeet
             python3 - <<'PY'
-            import json,subprocess as s,time,re,os,shutil,urllib.request as u,collections
+            import json,subprocess as s,re
             def run(*a):
-             p=s.run(a,capture_output=True,text=True,timeout=18,errors='replace')
-             return p.stdout if not p.returncode else ''
-            def out(*a):print('BOM25',*a,flush=True)
-            out(time.strftime('%FT%TZ',time.gmtime()),os.getloadavg(),shutil.disk_usage('/').free,run('free','-m'),bool(run('getent','hosts','meet.google.com')))
-            def get(port,path):
-             try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
-             except:return {}
-            h=get(8109,'health')
-            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
-            try:
-             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
-            except:out('no state')
-            for p in (9126,9132,9133,9134,9135):
-             d=get(p,'capacity')
-             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
-            
-            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
-            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
-             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
-            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
-             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
-            out('QA',get(9190,'health'))
-            out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
-            out('browser5',run('docker','exec','beonmeet-isolated-worker-5','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
-            import pathlib
-            for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-             out('monitor',k,v.get('failures'),v.get('resources'))
-            for f in pathlib.Path('.five-isolated-runtime').glob('qa_real_meet_lane_*.json'):
-             d=json.loads(f.read_text())
-             out('decoded',d.get('lane'),d.get('checked_at'),d.get('duration_seconds'),d.get('size_bytes'))
+             p=s.run(a,capture_output=True,text=True,timeout=12); return p.stdout.strip()
+            for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():print('BOM25',k,v)
+            for i in [4,5]:
+             n='beonmeet-isolated-chrome-'+str(i)
+             print('BOM25 browser5',i,run('docker','inspect','-f','{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}',n),run('docker','exec',n,'cat','/sys/fs/cgroup/memory.events'))
+             x=s.run(['docker','logs','--tail','70',n],capture_output=True,text=True)
+             print('BOM25 browser5',i,[l[:140] for l in (x.stdout+x.stderr).splitlines() if re.search('lock|failed|zygote|refused|crash|DevTools|Singleton',l,re.I) and not re.search('http|@',l)][-7:])
             PY
