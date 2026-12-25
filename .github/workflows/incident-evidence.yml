@@ -21,6 +21,27 @@ jobs:
           script: |
             set -eu
             cd /opt/beonmeet
+            sha=1b5bcc72dba6de1d8d030ef5c0818a6a6c4af2a3
+            git fetch -q origin main
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            git show "$sha:scripts/run_one_real_meet_qa.py" > "$tmp/probe.py"
+            git show "$sha:app/recording_handoff.py" > "$tmp/recording_handoff.py"
+            git show "$sha:tests/real_meet_qa_callback_sink.js" > "$tmp/sink.js"
+            chmod 644 "$tmp/sink.js"
+            for lane in 4 5 5; do
+              echo "MEDIA_TEST_LANE $lane"
+              python3 - <<'PY'
+            import json,time,subprocess
+            rows=json.load(open('data/worker-auth-readiness.json'))['workers']
+            if any(time.time()-v['checked_at']>160 for v in rows.values() if v.get('ready')):
+                subprocess.run(['systemctl','start','beonmeet-auth-watch.service'],check=True,timeout=300)
+            PY
+              QA_LANE="$lane" python3 "$tmp/probe.py" "$tmp/sink.js"
+              sleep 3
+            done
+            
             python3 - <<'PY'
             import json,subprocess as s,re
             def run(*a):
