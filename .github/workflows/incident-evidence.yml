@@ -21,35 +21,13 @@ jobs:
           script: |
             set -eu
             cd /opt/beonmeet
-            sha=1b5bcc72dba6de1d8d030ef5c0818a6a6c4af2a3
-            git fetch -q origin main
-            test "$(git rev-parse FETCH_HEAD)" = "$sha"
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            git show "$sha:scripts/run_one_real_meet_qa.py" > "$tmp/probe.py"
-            git show "$sha:app/recording_handoff.py" > "$tmp/recording_handoff.py"
-            git show "$sha:tests/real_meet_qa_callback_sink.js" > "$tmp/sink.js"
-            chmod 644 "$tmp/sink.js"
-            for lane in 4 5 5; do
-              echo "MEDIA_TEST_LANE $lane"
-              python3 - <<'PY'
-            import json,time,subprocess
-            rows=json.load(open('data/worker-auth-readiness.json'))['workers']
-            if any(time.time()-v['checked_at']>160 for v in rows.values() if v.get('ready')):
-                subprocess.run(['systemctl','start','beonmeet-auth-watch.service'],check=True,timeout=300)
-            PY
-              QA_LANE="$lane" python3 "$tmp/probe.py" "$tmp/sink.js"
-              sleep 3
-            done
-            
             python3 - <<'PY'
-            import json,subprocess as s,re
-            def run(*a):
-             p=s.run(a,capture_output=True,text=True,timeout=12); return p.stdout.strip()
-            for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():print('BOM25',k,v)
-            for i in [4,5]:
-             n='beonmeet-isolated-chrome-'+str(i)
-             print('BOM25 browser5',i,run('docker','inspect','-f','{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}',n),run('docker','exec',n,'cat','/sys/fs/cgroup/memory.events'))
-             x=s.run(['docker','logs','--tail','70',n],capture_output=True,text=True)
-             print('BOM25 browser5',i,[l[:140] for l in (x.stdout+x.stderr).splitlines() if re.search('lock|failed|zygote|refused|crash|DevTools|Singleton',l,re.I) and not re.search('http|@',l)][-7:])
+            import subprocess as s,collections,re,json
+            d=s.run(['docker','logs','-t','--since','2026-12-25T11:53:00Z','--until','2026-12-25T12:31:30Z','beonmeet-isolated-chrome-5'],capture_output=True,text=True)
+            lines=(d.stdout+d.stderr).splitlines()
+            c=collections.Counter()
+            for l in lines:
+             for m in re.findall(r'profile appears to be in use|singleton|lock file|locked|already running|permission denied|zygote|no space|failed to start|segmentation fault|fatal|failed to create|resource temporarily unavailable|unable to open|socket|unreachable|connection refused|failed to launch|out of memory|server is already active|crash|address already in use',l,re.I):c[m]+=1
+            print('BOM25 browser5',len(lines),c)
+            for l in list(dict.fromkeys(re.sub(r'[0-9]+','N',l[31:]) for l in lines if re.search('error|lock|failed|exiting',l,re.I) and not re.search('https?|@|dbus|webgl|token|key|secret|password|service_account',l,re.I)))[:8]:print('BOM25 browser5',l[:180])
             PY
