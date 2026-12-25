@@ -31,37 +31,34 @@ jobs:
             def get(port,path):
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
+            h=get(8109,'health')
+            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
+            try:
+             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
+            except:out('no state')
+            for p in (9126,9132,9133,9134,9135):
+             d=get(p,'capacity')
+             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
             
-            import sys,tempfile,pathlib,fcntl,base64,hashlib
-            sys.path.insert(0,'scripts')
-            import worker_auth_monitor as watch
-            with open('/var/lock/pars-vds-bot-deploy.lock','a') as lock:
-             fcntl.flock(lock,fcntl.LOCK_EX)
-             path=pathlib.Path(tempfile.mkdtemp(prefix='.private-prejoin-evidence-',dir='/opt/beonmeet'))
-             out('PRIVATE_EVIDENCE_DIRECTORY',str(path))
-             source=watch.PROBE.read_text()
-             anchor="return { status: 'verified', reason: 'meet_signed_in_prejoin' };"
-             assert source.count(anchor)==1
-             probe=path/'probe.js'
-             probe.write_text(source.replace(anchor,"""return {status:'verified',enabled:await visibleJoin.isEnabled(),guest,
-              cookiePresent:session,roomMatches:new URL(page.url()).pathname===new URL(link).pathname,
-              button:(await visibleJoin.screenshot({type:'png',timeout:3000})).toString('base64')};"""))
-             try:
-              for port in watch.PORTS:
-               h=get(8109,'health')
-               if not h.get('ok') or any(h.get(k) for k in ['free_queue','premium_queue','active_recording_jobs','pending_delivery_jobs']):break
-               key=f'http://127.0.0.1:{port}'
-               with open(f'data/worker-auth-{port}.lock','rb') as guard:
-                fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                if watch.capacity(port)['runningJobs']!=0:continue
-                result=watch.run_node(probe,[port])
-                if result.returncode:out(port,'no_result');continue
-                evidence=json.loads(result.stdout)['workers'][key]
-                blob=base64.b64decode(evidence.pop('button',''))
-                if blob.startswith(b'\x89PNG') and len(blob)<200000:
-                 (path/f'{port}.png').write_bytes(blob)
-                 evidence['button_sha256']=hashlib.sha256(blob).hexdigest()
-                (path/f'{port}.json').write_text(json.dumps(evidence))
-                out('SAFE_DOM',port,evidence)
-             finally:probe.unlink()
+            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
+            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
+             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
+            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
+             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
+            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
+             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
+            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
+             d=json.loads(run('docker','inspect',n))[0]
+             env=dict(i.split('=',1) for i in d['Config']['Env'] if '=' in i)
+             out('callback_presence',n,{k:bool(env.get(k)) for k in ('CONTROLLER_RECORDING_STARTED_URL','CONTROLLER_WAITING_FOR_ADMISSION_URL','CONTROLLER_UPLOAD_URL','CONTROLLER_STREAM_UPLOAD_URL','INTERNAL_SECRET')})
+            out('QA',get(9190,'health'))
+            out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
+            out('browser2',run('docker','exec','beonmeet-isolated-worker-2','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
+            import pathlib
+            for k,v in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+             out('monitor',k,v.get('failures'),v.get('resources'))
+            for f in pathlib.Path('.five-isolated-runtime').glob('qa_real_meet_lane_*.json'):
+             d=json.loads(f.read_text())
+             out('decoded',d.get('lane'),d.get('checked_at'),d.get('duration_seconds'),d.get('size_bytes'))
             PY
