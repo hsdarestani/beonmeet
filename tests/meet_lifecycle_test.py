@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root/"patches"),str(root/"scripts")]
-from patch_meet_lifecycle import HOOK, WAIT, patch
+from patch_meet_lifecycle import HOOK, WAIT, patch, verify_scope
 from worker_auth_monitor import can_recover, chrome_name
 
 try:
@@ -60,3 +60,13 @@ async function run(kind){
 })().catch(e=>{console.error(e);process.exit(1)})
 """
 subprocess.run(["node","-e",js],check=True,timeout=8)
+
+capture = b"const evaluateCapture = recordingPage.evaluate(async () => {"
+verify_scope(capture + b"return true;})")
+for bad in (b"if (deadPage) await signalStage('browser_failure')", b"ownedPage", b"interruptLobby"):
+    try:
+        verify_scope(capture + bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Browser scope violation accepted")

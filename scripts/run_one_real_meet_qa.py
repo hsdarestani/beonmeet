@@ -38,21 +38,13 @@ def canary(sink_script):
  overlay=next(m['Source'] for m in workerinfo['Mounts']
               if m['Destination']=='/usr/src/app/dist/bots/GoogleMeetBot.js')
  assert pathlib.Path(overlay).is_file()
- assert hashlib.sha256(pathlib.Path(overlay).read_bytes()).hexdigest()=="4da330dca94b8eeb55fbf551061aa342d1d3a8f5526805bfb0fcddc240f5e741"
+ assert hashlib.sha256(pathlib.Path(overlay).read_bytes()).hexdigest()=="8e560df16f345b7541c1a63c9577742e30031d8f47082c86030d20fec1878573"
  assert shutil.disk_usage(ROOT).free>10*1024**3
  names=set(docker('ps','-a','--format','{{.Names}}').splitlines())
  assert 'beonmeet-qa-sink' not in names and 'beonmeet-qa-worker-2' not in names
  DIR=pathlib.Path(tempfile.mkdtemp(prefix='.five-real-qa-',dir=ROOT))
  os.chmod(DIR,0o700)
  os.chown(DIR,1001,1001)
- # Log exception categories from the scratch canary only. Never log page text.
- source=pathlib.Path(overlay).read_text()
- marker="this._logger.warn('Recording page evaluation ended;"
- assert source.count(marker)==1
- diagnostic=r"""console.warn('QA_CAPTURE_EXCEPTION',String(error?.message||error).split('\n')[0].replace(/https?:\/\/[^ ]+/g,'[url]').slice(0,180));"""
- overlay=DIR/'qa.js'
- overlay.write_text(source.replace(marker,diagnostic+marker))
- overlay.chmod(0o644)
  docker('run','-d','--name','beonmeet-qa-sink','--network','beonmeet-single',
         '--memory=300m','--cpus=.25','--pids-limit=90',
         '-p',f'127.0.0.1:{SINK_PORT}:3030',
@@ -179,8 +171,6 @@ if __name__=='__main__':
      if 'beonmeet-qa-worker-2' in CREATED:
       logs=subprocess.run(['docker','logs','--tail','100','beonmeet-qa-worker-2'],capture_output=True,text=True,timeout=12)
       for line in (logs.stdout+logs.stderr).splitlines():
-       if 'QA_CAPTURE_EXCEPTION' in line:
-        print('QA_CAPTURE_EXCEPTION',line.split('QA_CAPTURE_EXCEPTION')[-1][:190],flush=True)
        tags=re.findall(r'error|failed|ReferenceError|TypeError|not defined|click|pre-join|entering|capture|recording|upload|closed|crash|timeout|denied|joined|lobby|waiting|retry',line,re.I)
        if tags:print('QA_OBSERVATION',tags[:8],flush=True)
      cleanup()
