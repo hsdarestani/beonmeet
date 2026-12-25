@@ -22,37 +22,57 @@ jobs:
             set -eu
             cd /opt/beonmeet
             python3 - <<'PY'
-            import json,subprocess as s,time,re,os,shutil,urllib.request as u,collections
-            def run(*a):
-             p=s.run(a,capture_output=True,text=True,timeout=18,errors='replace')
-             return p.stdout if not p.returncode else ''
+            import subprocess as s,os,pathlib,tempfile,shutil,hashlib,time,fcntl,json,urllib.request
+            def run(*a,timeout=40):
+             return s.check_output(a,timeout=timeout)
             def out(*a):print('BOM25',*a,flush=True)
-            out(time.strftime('%FT%TZ',time.gmtime()),os.getloadavg(),shutil.disk_usage('/').free,run('free','-m'),bool(run('getent','hosts','meet.google.com')))
             def get(port,path):
-             try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
-             except:return {}
-            
-            import fcntl,pathlib
+             return json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=5))
+            workers=['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]
+            ports=(9126,9132,9133,9134,9135)
+            def idle():
+             h=get(8109,'health')
+             assert h['ok'] and h['auth_guard_enabled']
+             assert not any(h[k] for k in ('free_queue','premium_queue','pending_delivery_jobs','active_delivery_jobs','active_recording_jobs'))
+             assert all(get(i,'capacity')['data']['runningJobs']==0 for i in ports)
+            def digest(b):return hashlib.sha256(b).hexdigest()
+            file=pathlib.Path('.five-slot-pilot-backup-20261119T084038/GoogleMeetBot.overlay.js')
+            old=file.read_bytes()
+            assert digest(old)=='4da330dca94b8eeb55fbf551061aa342d1d3a8f5526805bfb0fcddc240f5e741'
+            bad=b"\n            if (deadPage) await signalStage('browser_failure');\n"
+            assert old.count(bad)==1
+            fixed=old.replace(bad,b'')
+            assert b'deadPage' not in fixed.split(b'const evaluateCapture =')[1]
+            s.run(['docker','exec','-i',workers[0],'node','--check'],input=fixed,check=True)
+            out('FIXED_SHA',digest(fixed))
+            def restart(data):
+             tmp=backup/'next.js'
+             shutil.copy2(backup/'before.js',tmp)
+             tmp.write_bytes(data)
+             os.chown(tmp,attrs.st_uid,attrs.st_gid)
+             os.replace(tmp,file)
+             run('docker','restart','-t','15',*workers,timeout=105)
+             for w,port in zip(workers,ports):
+              for _ in range(25):
+               try:
+                if get(port,'capacity')['data']['runningJobs']==0:break
+               except OSError:pass
+               time.sleep(1)
+              else:raise RuntimeError('startup')
+              assert run('docker','exec',w,'sha256sum','dist/bots/GoogleMeetBot.js').decode().split()[0]==digest(data)
+              out(port,digest(data))
             with open('/var/lock/pars-vds-bot-deploy.lock','a') as lock:
              fcntl.flock(lock,fcntl.LOCK_EX)
-             with open('data/worker-auth-9132.lock','rb') as lane:
-              fcntl.flock(lane,fcntl.LOCK_EX|fcntl.LOCK_NB)
-              r=json.load(open('data/worker-auth-readiness.json'))['workers']['http://127.0.0.1:9132']
-              if r['reason']=='qa_room_access_or_render_error' and not r['ready'] and get(9132,'capacity')['data']['runningJobs']==0:
-               name='beonmeet-isolated-chrome-2'
-               out('failed_checks',r['failures']);assert r['failures']>=2 and not get(8109,'health')['active_recording_jobs']
-               assert get(9132,'capacity')['data']['runningJobs']==0
-               out('idle lane recovery',run('docker','restart','-t','15',name))
-              else:out('skip',r['status'],r['reason'])
-            run('systemctl','start','--no-block','beonmeet-auth-watch.service')
-            time.sleep(40)
-            h=get(8109,'health')
-            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
-            try:
-             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
-            except:out('no state')
-            for p in (9126,9132,9133,9134,9135):
-             d=get(p,'capacity')
-             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
+             locks=[open(f'data/worker-auth-{i}.lock','rb') for i in ports]
+             for l in locks:fcntl.flock(l,fcntl.LOCK_EX)
+             idle()
+             assert file.read_bytes()==old
+             backup=pathlib.Path(tempfile.mkdtemp(prefix='.capture-backup-',dir='.'))
+             attrs=file.stat()
+             shutil.copy2(file,backup/'before.js')
+             try:restart(fixed)
+             except Exception:
+              restart(old)
+              raise
+             out('CAPTURE_GUARD_CORRECTED')
             PY
