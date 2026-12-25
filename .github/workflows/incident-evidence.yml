@@ -1,4 +1,4 @@
-name: Recorder incident evidence
+name: Rotating production browser media verification
 on:
   push:
     branches: [incident/recorder-verification-25]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 34
     steps:
       - uses: appleboy/ssh-action@v1
         with:
@@ -17,37 +17,27 @@ jobs:
           username: root
           password: ${{ secrets.PASS }}
           timeout: 25s
-          command_timeout: 5m
+          command_timeout: 31m
           script: |
             set -eu
             cd /opt/beonmeet
-            python3 - <<'PY'
-            import json,subprocess as s,time,re,os,shutil,urllib.request as u,collections
-            def run(*a):
-             p=s.run(a,capture_output=True,text=True,timeout=18,errors='replace')
-             return p.stdout if not p.returncode else ''
-            def out(*a):print('BOM25',*a,flush=True)
-            out(time.strftime('%FT%TZ',time.gmtime()),os.getloadavg(),shutil.disk_usage('/').free,run('free','-m'),bool(run('getent','hosts','meet.google.com')))
-            def get(port,path):
-             try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
-             except:return {}
-            run('systemctl','start','--no-block','beonmeet-auth-watch.service')
-            time.sleep(48)
-            h=get(8109,'health')
-            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
-            try:
-             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
-            except:out('no state')
-            for p in (9126,9132,9133,9134,9135):
-             d=get(p,'capacity')
-             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
-            
-            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
-            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
-             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
-            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
-             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
+            sha=06307362c8bac44fabc50eb7a9b9573c7d3f6a2c
+            git fetch -q origin main
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            git show "$sha:scripts/run_one_real_meet_qa.py" > "$tmp/probe.py"
+            git show "$sha:app/recording_handoff.py" > "$tmp/recording_handoff.py"
+            git show "$sha:tests/real_meet_qa_callback_sink.js" > "$tmp/sink.js"
+            chmod 644 "$tmp/sink.js"
+            for lane in 3 4 5 2 1 3 4 5 2; do
+              echo "MEDIA_TEST_LANE $lane"
+              python3 - <<'PY'
+            import json,time,subprocess
+            rows=json.load(open('data/worker-auth-readiness.json'))['workers']
+            if any(time.time()-v['checked_at']>160 for v in rows.values() if v.get('ready')):
+                subprocess.run(['systemctl','start','beonmeet-auth-watch.service'],check=True,timeout=300)
             PY
+              QA_LANE="$lane" python3 "$tmp/probe.py" "$tmp/sink.js"
+              sleep 3
+            done
