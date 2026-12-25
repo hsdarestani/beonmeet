@@ -31,6 +31,8 @@ jobs:
             def get(port,path):
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
+            run('systemctl','start','--no-block','beonmeet-auth-watch.service')
+            time.sleep(48)
             h=get(8109,'health')
             out({k:v for k,v in h.items() if isinstance(v,(int,float))})
             try:
@@ -48,7 +50,4 @@ jobs:
              out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
             for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
              if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
-            out('QA',get(9190,'health'))
-            out('status2',run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}','beonmeet-isolated-chrome-2'))
-            out('browser2',run('docker','exec','beonmeet-isolated-worker-2','node','-e',"""(async()=>{const b=await require('playwright').chromium.connectOverCDP(process.env.GOOGLE_CHROME_CDP_URL,{timeout:5000});console.log('connected',b.contexts().length);process.exit(0)})().catch(e=>{console.log(e.name);process.exit(1)})"""))
             PY
