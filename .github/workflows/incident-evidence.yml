@@ -1,0 +1,51 @@
+name: Recorder incident evidence
+on:
+  push:
+    branches: [incident/recorder-verification-25]
+    paths: [.github/workflows/incident-evidence.yml]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd /opt/beonmeet
+            python3 - <<'PY'
+            import json,subprocess as s,time,re,os,shutil,urllib.request as u,collections
+            def run(*a):
+             p=s.run(a,capture_output=True,text=True,timeout=18,errors='replace')
+             return p.stdout if not p.returncode else ''
+            def out(*a):print('BOM25',*a,flush=True)
+            out(time.strftime('%FT%TZ',time.gmtime()),os.getloadavg(),shutil.disk_usage('/').free,run('free','-m'),bool(run('getent','hosts','meet.google.com')))
+            def get(port,path):
+             try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
+             except:return {}
+            h=get(8109,'health')
+            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
+            try:
+             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
+              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
+            except:out('no state')
+            for p in (9126,9132,9133,9134,9135):
+             d=get(p,'capacity')
+             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
+            
+            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
+            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
+             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
+            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
+             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
+            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
+             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
+            PY
