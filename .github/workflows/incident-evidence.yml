@@ -31,6 +31,16 @@ jobs:
             def get(port,path):
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
+            
+            n='beonmeet-chrome-single'
+            d=json.loads(run('docker','inspect',n))[0]
+            assert d['State']['Running'] and d['HostConfig']['PidsLimit']==230
+            assert any(m['Source']=='/opt/beonmeet/chrome-profile' for m in d['Mounts'])
+            assert all(json.loads(run('docker','inspect',f'beonmeet-isolated-chrome-{i}'))[0]['HostConfig']['PidsLimit']==450 for i in range(2,6))
+            s.run(['docker','update','--pids-limit','450',d['Id']],check=True,capture_output=True,timeout=20)
+            assert run('docker','exec',n,'cat','/sys/fs/cgroup/pids.max').strip()=='450'
+            assert json.loads(run('docker','inspect',n))[0]['State']['StartedAt']==d['State']['StartedAt']
+            out('PID_LIMIT_VERIFIED',230,450,'same browser start time')
             h=get(8109,'health')
             out({k:v for k,v in h.items() if isinstance(v,(int,float))})
             try:
@@ -40,19 +50,4 @@ jobs:
             for p in (9126,9132,9133,9134,9135):
              d=get(p,'capacity')
              out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
-            
-            for n in ['beonmeet-chrome-single','beonmeet-isolated-chrome-3']:
-             p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z',n],capture_output=True,text=True,errors='replace',timeout=15)
-             for l in (p.stdout+p.stderr).splitlines():
-              if re.search('Resource temporarily unavailable|pthread_create|fork failed|out of memory|zygote.*failed',l,re.I):out(l.split('http')[0][:165])
-             out(n,run('docker','exec',n,'cat','/sys/fs/cgroup/pids.current','/sys/fs/cgroup/pids.events'))
-            for l in run('journalctl','-u','beonmeet-controller','--since','2026-12-25 06:35:00','--no-pager').splitlines():
-             for code in ('kjm-ajxi-frd','ckc-gbwh-snx','1da478dc-d2cd'):
-              if code in l:out(l[:15],code[:3],re.findall('fail|worker|join|premium|free|record|dispatch|idle|queue',l,re.I))
-            p=s.run(['docker','logs','-t','--since','2026-12-25T06:35:00Z','beonmeet-worker-five'],capture_output=True,text=True,errors='replace',timeout=15)
-            for l in sorted((p.stdout+p.stderr).splitlines()):
-             if 'ckc-gbwh-snx' in l or 'kjm-ajxi-frd' in l or 'crash' in l.lower() or l[11:16]>'11:24':
-              out(l[:19], 'A' if 'kjm-ajxi-frd' in l else 'B' if 'ckc-gbwh-snx' in l else '-',re.findall('page crashed|crash|timeout|closed|error|failed|join|click|participant|denied|retry|disconnect|record|unconfirmed|admission',l,re.I)[:8])
-            out('active watcher',run('systemctl','show','beonmeet-auth-watch.service','-p','TimeoutStartUSec','-p','ExecMainStatus'))
-            out('files',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
             PY
