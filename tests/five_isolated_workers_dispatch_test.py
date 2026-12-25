@@ -132,4 +132,26 @@ async def run():
     print("STALE_GOOGLE_AUTH_WORKERS_SKIPPED_AND_QUEUED_PASS")
 
 
+    import re, tempfile
+    gate=next(n for n in tree.body if getattr(n,"name","")=="retryable_prejoin")
+    with tempfile.TemporaryDirectory() as folder:
+        env.update(RECORDING_ROOT=Path(folder),re=re)
+        state.update(pending_deliveries={},completed_deliveries={})
+        exec(compile(ast.Module(body=[gate],type_ignores=[]),"main.py","exec"),env)
+        old=dict(status="joining",worker_url=WORKERS[0],chat_id="123",idle_observed_at="earlier",failure_signal="browser_failure")
+        eid="manual-failover"
+        state["launched_events"][eid]=old
+        for change in (dict(waiting_since="now"),dict(dispatch_uncertain=True),dict(failure_signal="access_denied"),
+                       dict(reassigned_from=WORKERS[2]),dict(capture_initializing_at="now")):
+            assert not env["retryable_prejoin"](eid,dict(old,**change))
+        FakeClient.active={w:0 for w in WORKERS}
+        env["SHARED_CHROME_MAX_ACTIVE"]=0
+        env["_recorder_auth_ready"]=lambda url: True
+        FakeClient.active[WORKERS[1]]=1
+        result=await env["_dispatch_meeting_serialized"]({"id":eid},{"chat_id":"123"},url(1),True,75,previous_owner=old)
+        job=state["launched_events"][eid]
+        assert result[0] and job["worker_url"]==WORKERS[2] and job["reserved_seconds"]==75
+        assert job["reassigned_from"]==WORKERS[0]
+        print("BOUNDED_PREJOIN_FAILOVER_AND_SINGLE_BROWSER_CAP_PASS")
+
 asyncio.run(run())

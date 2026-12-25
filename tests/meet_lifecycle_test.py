@@ -22,6 +22,7 @@ for change in [dict(running_jobs=1),dict(last_restart=4900),dict(failures=2),dic
                dict(reason="google_security_challenge")]:
     assert not can_recover(dict(row,**change),5000)
 js = """
+'use strict';
 const assert=require('node:assert/strict'), {EventEmitter}=require('events');
 async function run(kind){
  const url='https://meet.google.com/abc-defg-hij', userId='test',eventId='only',botId='only';

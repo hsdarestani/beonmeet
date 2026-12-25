@@ -137,6 +137,8 @@ def _recorder_auth_ready(base_url: str) -> bool:
         if not isinstance(entry, dict) or entry.get("ready") is not True:
             return False
         checked_at = float(entry.get("checked_at") or 0)
+        if checked_at <= float(state.get("lane_history", {}).get(base_url, {}).get("recheck_after", 0)):
+            return False
         age = datetime.now(timezone.utc).timestamp() - checked_at
         return 0 <= age <= WORKER_AUTH_MAX_AGE_SECONDS
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -989,6 +991,7 @@ async def _dispatch_meeting_serialized(
     meet_url: str,
     premium: bool,
     reserved_seconds: int | None = None,
+    previous_owner: dict | None = None,
 ) -> tuple[bool, bool, str]:
     event_id = event.get("id") or str(uuid.uuid4())
     chat_id = str(req["chat_id"])
@@ -1020,6 +1023,10 @@ async def _dispatch_meeting_serialized(
     saw_busy = False
     async with httpx.AsyncClient(timeout=30.0) as client:
         for pool_name, base_url in targets:
+            if previous_owner and base_url == previous_owner["worker_url"]:
+                continue
+            if previous_owner and state["launched_events"].get(event_id) is not previous_owner:
+                return True, False, pool_name
             with _worker_auth_dispatch_lease(base_url) as leased:
                 if not leased:
                     saw_busy = True
@@ -1050,6 +1057,9 @@ async def _dispatch_meeting_serialized(
                         print(f"meeting capacity check error ({pool_name}):", type(exc).__name__, flush=True)
                         saw_busy = True
                         continue
+                if previous_owner and (state["launched_events"].get(event_id) is not previous_owner
+                        or not retryable_prejoin(event_id, previous_owner)):
+                    return True, False, pool_name
                 # Persist ownership before the worker can send a fast callback.
                 # An ambiguous network failure is not permission to dispatch the
                 # same job to another lane; the original worker may have accepted.
@@ -1058,6 +1068,7 @@ async def _dispatch_meeting_serialized(
                     "launched_at": datetime.now(timezone.utc).isoformat(),
                     "status": "reserved", "premium": bool(premium),
                     "pool": pool_name, "worker_url": base_url,
+                    "reassigned_from": previous_owner["worker_url"] if previous_owner else None,
                     "reserved_seconds": reserved_seconds,
                 }
                 await save_state()
@@ -1069,7 +1080,10 @@ async def _dispatch_meeting_serialized(
                     # A socket connection that never opened cannot have accepted
                     # the job. A read/write failure is ambiguous and keeps ownership.
                     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and current and current.get("status") == "reserved":
-                        state["launched_events"].pop(event_id, None)
+                        if previous_owner:
+                            state["launched_events"][event_id] = previous_owner
+                        else:
+                            state["launched_events"].pop(event_id, None)
                         await save_state()
                         saw_busy = True
                         continue
@@ -1097,7 +1111,10 @@ async def _dispatch_meeting_serialized(
                 # callback which already advanced this job.
                 if state["launched_events"].get(event_id, {}).get("status") != "reserved":
                     return True, False, pool_name
-                state["launched_events"].pop(event_id, None)
+                if previous_owner:
+                    state["launched_events"][event_id] = previous_owner
+                else:
+                    state["launched_events"].pop(event_id, None)
                 await save_state()
                 if response.status_code == 409:
                     saw_busy = True
@@ -1336,6 +1353,27 @@ async def queue_loop() -> None:
         await asyncio.sleep(3)
 
 
+def retryable_prejoin(eid: str, job: dict) -> bool:
+    # Called only after two idle observations plus exact source recovery.
+    if (job.get("status") != "joining" or job.get("dispatch_uncertain") or job.get("reassigned_from")
+            or job.get("recording_started_at") or job.get("capture_initializing_at")
+            or job.get("waiting_since") or not job.get("idle_observed_at")
+            or job.get("failure_signal") not in {"navigation_failure", "browser_failure", "authentication_required"}
+            or eid in state["pending_deliveries"] or eid in state["completed_deliveries"]
+            or not job.get("worker_url") or not eid.startswith("manual-")):
+        return False
+    # Even an empty or ambiguous spool folder may indicate partial capture.
+    component = lambda value: re.sub(r"[^a-zA-Z0-9_-]", "_", str(value))
+    folder = RECORDING_ROOT / component(job["chat_id"]) / component(eid)
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 async def reconcile_recordings_loop() -> None:
     """Detect a vanished worker job without interrupting any live browser."""
     while True:
@@ -1393,6 +1431,20 @@ async def reconcile_recordings_loop() -> None:
                             or state["launched_events"].get(eid) is not job):
                         continue
                     reason = job.get("failure_signal") or ("capture_failure" if job["status"] == "capturing" else "worker_idle_without_handoff")
+                    if age < 240 and retryable_prejoin(eid, job):
+                        async with shared_chrome_dispatch_lock:
+                            if state["launched_events"].get(eid) is not job or not retryable_prejoin(eid, job):
+                                continue
+                            accepted, _, _ = await _dispatch_meeting_serialized(
+                                {"id": eid}, {"chat_id": job["chat_id"]}, job["meet_url"],
+                                bool(job.get("premium")), job.get("reserved_seconds"), previous_owner=job)
+                            if accepted:
+                                old = lane_history(job)
+                                old.update(last_failure=reason, failures=old.get("failures", 0) + 1)
+                                await save_state()
+                                continue
+                        if state["launched_events"].get(eid) is not job or not retryable_prejoin(eid, job):
+                            continue
                     history = lane_history(job)
                     history.update(last_failure=reason, failures=history.get("failures", 0) + 1)
                     job["status"] = "failed"
@@ -3924,7 +3976,10 @@ async def recording_started(
             lane_history(launched)["entry"] = datetime.now(timezone.utc).isoformat()
         else:
             launched["failure_signal"] = signal
-            lane_history(launched)["last_failure"] = signal
+            history = lane_history(launched)
+            history["last_failure"] = signal
+            if signal in {"browser_failure", "navigation_failure", "authentication_required"}:
+                history["recheck_after"] = datetime.now(timezone.utc).timestamp()
             await save_state()
             return {"ok": True}
     if data.get("extendFrom") is not None:

@@ -35,7 +35,7 @@ HOOK = r"""
         }
 """
 WAIT = r"""
-                let failure;
+                let failure, waitTimeout, waitInterval;
                 const waitingAtLobbySuccess = await new Promise(resolve => {
                     let finished = false, polling = false;
                     const started = Date.now();
@@ -112,10 +112,10 @@ def patch(source):
     lines[294] += "                        signal: AbortSignal.timeout(4000),\n"
     lines[179] = "            const maxJoinRequestAttempts = 1;\n"
     lines[108] = HOOK
-    lines[225] = """                await signalStage('entry_unconfirmed');
+    assert "if (hasGuestNameInput) {" in lines[225]
+    lines[225] += """                await signalStage('entry_unconfirmed');
                 throw new error_1.WaitingAtLobbyRetryError('Guest prejoin blocked', '', false, 0);
 """
-    lines[226] = ""
     lines[596] += """
             if (deadPage) await signalStage('browser_failure');
 """

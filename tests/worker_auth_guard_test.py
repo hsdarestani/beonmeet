@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory() as td:
     file=Path(td)/'auth-status.json'
     env={
         'WORKER_AUTH_GUARD_ENABLED':True,
+        'state': {},
         'WORKER_AUTH_STATE_FILE':file,
         'WORKER_AUTH_MAX_AGE_SECONDS':360,
         'json':json,
