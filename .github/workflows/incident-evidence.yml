@@ -22,9 +22,8 @@ jobs:
             set -eu
             cd /opt/beonmeet
             python3 - <<'PY'
-            import subprocess as s,json
+            import subprocess as s,hashlib
             for n in ['beonmeet-chrome-single']+['beonmeet-isolated-chrome-'+str(i) for i in range(2,6)]:
-             d=json.loads(s.check_output(['docker','inspect',n]))[0]
-             print('BOM25 browser5',n,d['Path'],[i for i in d['Args'] if i.endswith('.sh')],d['RestartCount'])
-             print('BOM25 browser5',s.check_output(['docker','exec',n,'sh','-c','which xdpyinfo || which xset || true; ls /usr/local/bin/*chrome*; cat /tmp/xvfb.log | head -3'],text=True))
+             code=s.check_output(['docker','exec',n,'cat','/usr/local/bin/start-chrome-cdp'])
+             print('BOM25 browser5',n,hashlib.sha256(code).hexdigest(),[i for i in code.decode().splitlines() if 'Xvfb' in i or 'xvfb_pid=' in i],s.check_output(['docker','exec',n,'which','python3'],text=True))
             PY
