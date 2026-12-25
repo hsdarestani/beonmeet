@@ -1,0 +1,63 @@
+name: Verified recorder lifecycle release
+on:
+  push:
+    branches: [incident/meet-dec25, main]
+    paths: [.github/workflows/meet-lifecycle.yml, scripts/deploy_meet_lifecycle.py, patches/patch_meet_lifecycle.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: beonmeet-shared-controller
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/incident/meet-dec25' || (github.ref == 'refs/heads/main' && (github.event.before == '029e66dc541d08c1924c59059d2c236b7f01bdd6' || github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 tests/meet_lifecycle_test.py
+          python3 tests/worker_auth_monitor_timing_test.py
+          python3 tests/five_isolated_workers_dispatch_test.py
+          python3 tests/queue_deadline_test.py
+          python3 tests/concurrent_credit_reservation_test.py
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          timeout: 25s
+          command_timeout: 13m
+          script: |
+            set -eu
+            umask 077
+            cd /opt/beonmeet
+            exec 9>/var/lock/pars-vds-bot-deploy.lock
+            flock -w 310 9
+            release=${{ github.sha }}
+            mode=--stage
+            branch=incident/meet-dec25
+            if [ '${{ github.ref }}' = refs/heads/main ]; then branch=main; mode=--apply; fi
+            git fetch -q origin "$branch"
+            test "$(git rev-parse FETCH_HEAD)" = "$release"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            for file in scripts/deploy_recording_reliability.py scripts/deploy_meet_lifecycle.py patches/patch_meet_lifecycle.py; do
+              git show "$release:$file" > "$tmp/${file##*/}"
+            done
+            python3 "$tmp/deploy_meet_lifecycle.py" "$release" "$mode"
+            flock -u 9
+            if [ "$mode" = --apply ]; then
+              sleep 8
+              systemctl start beonmeet-auth-watch.service
+              python3 - <<'PY'
+            import json,urllib.request
+            for key, row in json.load(open("data/worker-auth-readiness.json"))["workers"].items():
+                print("POST_RELEASE",key,row["status"],row["reason"],row.get("resources"))
+            h=json.load(urllib.request.urlopen("http://127.0.0.1:8109/health",timeout=6))
+            print("POST_RELEASE_CAPACITY",h["healthy_free_workers"],h["authenticated_free_workers"])
+            assert h["authenticated_free_workers"] > 0
+            PY
+            fi

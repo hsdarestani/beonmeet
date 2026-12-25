@@ -16,7 +16,7 @@ assert len(defns)==2
 code=compile(ast.Module(body=defns,type_ignores=[]),"app/main.py","exec")
 assert 'SHARED_CHROME_MAX_ACTIVE = max(0, min(16' in source
 assert "client.get(f\"{base_url}/capacity\"" in source
-assert "if currently_running >= SHARED_CHROME_MAX_ACTIVE:" in source
+assert "if currently_running < 0 or currently_running >= limit:" in source
 assert "async with shared_chrome_dispatch_lock:" in source
 
 class Response:
