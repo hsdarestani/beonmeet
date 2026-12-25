@@ -31,6 +31,21 @@ jobs:
             def get(port,path):
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
+            
+            import fcntl,pathlib
+            with open('/var/lock/pars-vds-bot-deploy.lock','a') as lock:
+             fcntl.flock(lock,fcntl.LOCK_EX)
+             with open('data/worker-auth-9132.lock','rb') as lane:
+              fcntl.flock(lane,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              r=json.load(open('data/worker-auth-readiness.json'))['workers']['http://127.0.0.1:9132']
+              if r['reason']=='qa_room_access_or_render_error' and not r['ready'] and get(9132,'capacity')['data']['runningJobs']==0:
+               name='beonmeet-isolated-chrome-2'
+               assert r['failures']>=2 and not get(8109,'health')['active_recording_jobs']
+               assert get(9132,'capacity')['data']['runningJobs']==0
+               out('idle lane recovery',run('docker','restart','-t','15',name))
+              else:out('skip',r['status'],r['reason'])
+            run('systemctl','start','--no-block','beonmeet-auth-watch.service')
+            time.sleep(45)
             h=get(8109,'health')
             out({k:v for k,v in h.items() if isinstance(v,(int,float))})
             try:
@@ -40,12 +55,4 @@ jobs:
             for p in (9126,9132,9133,9134,9135):
              d=get(p,'capacity')
              out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
-            
-            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
-            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
-             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
-            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
-             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
             PY
