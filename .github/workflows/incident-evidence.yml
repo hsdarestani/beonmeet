@@ -31,28 +31,8 @@ jobs:
             def get(port,path):
              try:return json.load(u.urlopen(f'http://127.0.0.1:{port}/{path}',timeout=3))
              except:return {}
-            h=get(8109,'health')
-            out({k:v for k,v in h.items() if isinstance(v,(int,float))})
-            try:
-             for k,r in json.load(open('data/worker-auth-readiness.json'))['workers'].items():
-              out(k,{i:r.get(i) for i in ('status','reason','checked_at','last_verified_at')})
-            except:out('no state')
-            for p in (9126,9132,9133,9134,9135):
-             d=get(p,'capacity')
-             out(p,{k:v for k,v in d.get('data',d).items() if isinstance(v,(int,float))})
             
-            out('hashes',run('sha256sum','scripts/worker_auth_monitor.py','scripts/probe_recorder_auth.js','app/main.py'))
-            for n in ['beonmeet-worker-five']+['beonmeet-isolated-worker-'+str(i) for i in range(2,6)]:
-             out(n,run('docker','inspect','-f','{{.State.Status}} {{.State.StartedAt}}',n),run('docker','exec',n,'sha256sum','dist/bots/GoogleMeetBot.js'))
-            for name in ['beonmeet-controller','beonmeet-auth-watch.service','beonmeet-auth-watch.timer']:
-             out(name,run('systemctl','show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStartTimestamp'))
-            for l in run('journalctl','-u','beonmeet-controller','-n','200','--no-pager').splitlines():
-             if re.search('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l):out(l[:15],re.findall('Traceback|NameError|TypeError|AttributeError|SyntaxError|ValueError|KeyError',l))
-            out('QA',get(9190,'health'))
-            out('QA capacity',get(9142,'capacity').get('data',{}).get('runningJobs'))
-            p=s.run(['docker','logs','-t','--tail','100','beonmeet-qa-worker-2'],capture_output=True,text=True,errors='replace',timeout=10)
-            
-            for l in sorted((p.stdout+p.stderr).splitlines())[-48:]:
-             if re.search('cookie|password|token|key=|authorization|displayname',l,re.I):continue
-             out(l[:19],re.sub(r'https?://\S+|\S+@\S+|[a-z]{3}-[a-z]{4}-[a-z]{3}|\S{25,}|[0-9]{6,}','_',l[31:]).split('{"')[0][:165])
+            src=run('docker','exec','beonmeet-worker-five','cat','dist/bots/GoogleMeetBot.js')
+            for i,l in enumerate(src.splitlines()):
+             if re.search(r'pageTerminated|recordingPage|_logger.*(capture|recording)|Participant|mediaRecorder\.start|getDisplayMedia|evaluateTimer|uploadRecording|window.close|\.page\.close|closeButtonsCount|new MediaRecorder|stopTheRecording|screenAppMeetEnd|\.goto\(',l):out(i,l.strip()[:190])
             PY
