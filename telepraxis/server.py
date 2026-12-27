@@ -9,6 +9,40 @@ from contextlib import closing
 DB=os.getenv('TP_DB','practice.db')
 zone=ZoneInfo('Europe/Berlin')
 slots=['09:00','10:15','11:30','13:00','14:30','16:00']
+
+# The registry is deliberately provider-neutral.  It describes the integration
+# boundary that the product owns without implying that a vendor account,
+# certificate, contract or regulated approval is available in this synthetic
+# environment.
+INTEGRATION_CATALOG=(
+    ('pvs','MEDICAL OFFICE / PVS','INDAMED','PVS','Patient, encounter, document and billing handoff',('Vendor API or approved gateway','Test tenant','Data mapping')),
+    ('hl7','HL7 v2','INDAMED','PVS','ADT, SIU, ORU and billing messages',('Message profiles','mTLS transport','ACK rules')),
+    ('fhir','FHIR / REST','Provider to be selected','PVS','Optional structured resource exchange',('CapabilityStatement','OAuth scopes','Versioned mapping')),
+    ('erezept','E-Rezept','gematik / approved PVS','Clinical','Clinician-approved prescription handoff',('Approved PVS module','TI access','Signing authority')),
+    ('kim','eAU / KIM','Approved KIM provider','Clinical','Signed document delivery and status',('KIM mailbox','PVS workflow','ACK reconciliation')),
+    ('egk','eGK / insurance','Practice and payer','Payer','Identity and insurance evidence route',('Approved evidence process','Manual fallback','Retention policy')),
+    ('billing','GKV billing','Responsible KV / PVS','Payer','EBM export and reconciliation',('KV eligibility','Validated format','Acceptance test')),
+    ('private-billing','PKV / self-pay','Billing provider to be selected','Payment','GOÄ invoice and settlement',('Fee model','Invoice contract','Refund rules')),
+    ('video','Certified video','Provider to be selected','Video','Certified consultation room',('Certification scope','SDK or redirect','DPA and test account')),
+    ('identity','Identity proofing','Provider to be selected','Identity','Optional identity and guardian proof',('Assurance level','EU hosting','Fallback procedure')),
+    ('payment','Payment','PSP to be selected','Payment','Hosted payment, refund and settlement',('Merchant account','Signed webhooks','PCI scope')),
+    ('notifications','Notifications','APNs / FCM / email / SMS','Notifications','Generic reminders and delivery status',('DPA','Opt-in rules','Retry policy')),
+    ('pharmacy','Pharmacy','Contracted pharmacy partner','Partner','Patient-selected redemption or handoff',('Partner contract','Consent flow','Outcome callback')),
+    ('insurance','Selective insurance','Contracted payer','Payer','Eligibility, enrollment and settlement',('Executed contract','Effective dates','Reconciliation')),
+    ('assistance','Assisted telemedicine','Approved pharmacy partner','Partner','Assisted assessment and clinical handoff',('Approved workflow','Clinical owner','Partner settlement')),
+    ('laboratory','Laboratory','Contracted laboratory','Partner','Order, result and follow-up',('Lab contract','Result format','Clinical follow-up')),
+    ('regional','Regional partners','KV or regional partner','Partner','Region-specific service offering',('Written scope','Availability rota','Acceptance test')),
+    ('hosting','Hosting and security','Germany / EU provider','Infrastructure','Residency, backups and recovery evidence',('DPA','Security evidence','Recovery drill')),
+)
+
+def integration_defaults():
+    return {key:dict(
+        id=key,name=name,provider=provider,category=category,purpose=purpose,
+        mode='synthetic',status='Synthetic only',enabled=False,configured=False,
+        prerequisites=list(prerequisites),lastCheck=None,lastSync=None,
+        health='unknown',lastResult=None,failures=[],history=[]
+    ) for key,name,provider,category,purpose,prerequisites in INTEGRATION_CATALOG}
+
 def day(n=0):
     return str(dt.datetime.now(zone).date()+dt.timedelta(days=n))
 def init():
@@ -67,7 +101,7 @@ def encoded(kind):
 
 def fresh():
     v=dict(type=0,ins=0,sym=0,dur=0,spec=0,time='10:15',plan=0)
-    return dict(visits=[dict(v,uid=uid(),day=day(1),state=1,docs=[]),dict(v,uid=uid(),day=day(-8),state=4,docs=[3],version=1)],open=True,off=[],flow={},ins=0,events=[])
+    return dict(visits=[dict(v,uid=uid(),day=day(1),state=1,docs=[]),dict(v,uid=uid(),day=day(-8),state=4,docs=[3],version=1)],open=True,off=[],flow={},ins=0,events=[],integrations=integration_defaults())
 def number(x,limit):
     require(type(x) is int and 0<=x<=limit)
     return x
@@ -166,6 +200,32 @@ def calendar_action(d,m):
 
 def apply(d,r,m,check=True):
     op=m['op']; f=d['flow']; visits=d['visits']
+    if op=='integration':
+        # Integration operations are administration-only and never accept raw
+        # credentials.  They operate on synthetic health probes and durable
+        # registry metadata so the same UI contract can later be backed by a
+        # verified provider adapter.
+        permit(r,2)
+        key=m.get('integration'); action=m.get('action')
+        registry=d.setdefault('integrations',integration_defaults())
+        require(type(key) is str and key in registry,404)
+        require(action in ('test','enable','disable','retry','reconcile'),422)
+        item=registry[key]; now=int(time.time())
+        if action in ('test','retry'):
+            item.update(lastCheck=now,health='healthy',lastResult='Synthetic contract probe passed',status='Synthetic verified')
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='passed'))
+            item['failures']=[]
+        elif action=='reconcile':
+            item.update(lastSync=now,lastResult='Synthetic reconciliation completed',health='healthy',status='Synthetic verified')
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='reconciled'))
+        elif action=='enable':
+            item['enabled']=True
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='synthetic-only'))
+        elif action=='disable':
+            item['enabled']=False
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='disabled'))
+        item['history']=item.get('history',[])[:20]
+        return ''
     if op=='org':
         action=m.get('action')
         require(isinstance(action,str) and len(action)<=40)
@@ -471,6 +531,10 @@ def apply(d,r,m,check=True):
 def project(d,r):
     out=json.loads(json.dumps(d))
     out.pop('pendingFile',None)
+    # Integration configuration is a privileged operational surface.  Keep it
+    # out of patient and clinician projections even though the same practice
+    # record stores the registry.
+    if r!=2:out.pop('integrations',None)
     contract=out['flow'].get('contract')
     if contract and not contract['validFrom']<=day()<=contract['validUntil']:
         out['flow']['enrolled']=0
@@ -709,7 +773,7 @@ def transact(c,token,m):
     if new:c.execute('insert into sessions values(?,?,?,(select expires from practices where id=?))',(digest(new),pid,scope,pid))
     row=c.execute('select revision,body from practices where id=? and expires>?',(pid,now)).fetchone()
     require(row,401)
-    rev,body=row;d=json.loads(body);role=number(m.get('role',0),2) if scope==-1 else scope
+    rev,body=row;d=json.loads(body);d.setdefault('integrations',integration_defaults());role=number(m.get('role',0),2) if scope==-1 else scope
     if scope==3:
         require(d['flow'].get('staff')==2 and op in ('start','join','poll','logout'),403)
         if op!='logout':
@@ -876,7 +940,7 @@ def transact(c,token,m):
                 c.execute('delete from sessions where practice=? and role=3',(pid,))
                 c.execute('delete from invites where practice=? and role=3',(pid,))
             rev+=1
-            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',finance='Finanzvorgang',clinical='Klinischer Vorgang',org='Organisation',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt')[op]]+d['events'])[:60]
+            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',finance='Finanzvorgang',clinical='Klinischer Vorgang',org='Organisation',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt',integration='Integration') .get(op,op)]+d['events'])[:60]
             c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,op,vid))
             c.execute('insert into receipts values(?,?)',(pid,rid))
             c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))

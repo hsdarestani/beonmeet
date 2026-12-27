@@ -1,15 +1,15 @@
 {
   "source_repository": "hsdarestani/Telepraxis",
-  "source_revision": "b53457977d918743d774e84f3003f3f6b52982df",
-  "source_tree": "a5af1c8a3e4791489794f787fdb714d73e4a951a",
-  "acceptance_run": 51631831256,
-  "parity_pull_request": "https://github.com/hsdarestani/Telepraxis/pull/2",
+  "source_revision": "7a35bdf13f75f0904279b51ea106300f46bd2e0d",
+  "source_tree": "5cf1463e0e7475649a437a82e3e67bf3e297864e",
+  "acceptance_run": 52151695706,
+  "parity_pull_request": "https://github.com/hsdarestani/Telepraxis/pull/3",
   "deploy_blobs": {
-    "index.html": "c4b1015c9e930d9ff2e1b33399eab5a6c6e5d6de",
+    "index.html": "489d180ffc8978523dd0a4ff96de00385c6200e9",
     "sw.js": "a284916f8fd95e4372729a4c8cf9a029d9666200",
     "manifest.webmanifest": "d54501cbdecfdef8aa129dbe2747d52edf00ff95",
     "icon.svg": "26521ffd2a182289849ea1de34d1ca9ab7e019df",
-    "server.py": "516cff9cf91275a21506f97b66410d600af56965",
+    "server.py": "ed8857c864ee7331ecde66e0dcde4f26958ea131",
     "telepraxis.service": "b825921089f22eddc52732a5cb795b4d3dd3400d"
   }
 }

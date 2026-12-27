@@ -365,6 +365,42 @@ body>header .top-left{flex:1}
  .toast{bottom:calc(var(--tabbar) + 18px + env(safe-area-inset-bottom))}
 }
 @media print{body>nav#nav{display:none!important}body>main{margin:0;padding:0;overflow:visible}.paper{box-shadow:none}}
+
+/* Product maturity layer */
+:root{
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-7:32px;--space-8:40px;
+  --surface-0:#f4f8f7;--surface-1:#ffffff;--surface-2:#edf6f3;--surface-3:#dff4ec;
+  --ink-strong:#12383b;--ink-muted:#637b7a;--border-soft:#d9e8e3;--border-strong:#a6cbc0;
+  --accent:#087d6c;--accent-strong:#075e5a;--accent-soft:#dff7ed;--warning:#a56c1a;--danger:#a33f49;
+  --focus:#f0a51a;--radius-sm:10px;--radius-md:14px;--radius-lg:20px;--radius-xl:28px;
+  --shadow-card:0 12px 30px rgba(18,55,55,.07);--shadow-float:0 20px 46px rgba(18,55,55,.12)
+}
+body{background:var(--surface-0);color:var(--ink-strong)}
+button,input,select,textarea{min-height:44px;border-radius:var(--radius-md)}
+button{font-weight:680;line-height:1.2}
+button.primary{background:var(--accent-strong);box-shadow:0 8px 18px rgba(7,94,90,.16)}
+button.danger{color:var(--danger);border-color:#e8c4c8;background:#fff8f8}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.box,.tile{box-shadow:var(--shadow-card)}
+.box{padding:var(--space-6)}
+.tile{padding:var(--space-6);min-height:150px}
+main{padding-top:var(--space-8)}
+.integration-hero{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-7);padding:var(--space-7);margin:0 auto var(--space-6);max-width:1240px;border:1px solid var(--border-soft);border-radius:var(--radius-xl);background:linear-gradient(120deg,#103f43,#15595b);color:white;box-shadow:var(--shadow-float)}
+.integration-hero h1{font-size:clamp(28px,4vw,42px);margin:8px 0 12px}.integration-hero p{max-width:660px;color:#c7e9e1}.integration-hero-badge{align-self:flex-start;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.12);padding:10px 14px;border-radius:999px;font-size:13px;font-weight:720;white-space:nowrap}
+.integration-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);max-width:1240px;margin:0 auto var(--space-5)}
+.integration-summary>div{padding:var(--space-5);background:var(--surface-1);border:1px solid var(--border-soft);border-radius:var(--radius-lg);box-shadow:var(--shadow-card)}
+.integration-summary small{display:block;color:var(--ink-muted);font-weight:650}.integration-summary strong{display:block;font-size:30px;margin-top:5px;color:var(--accent-strong)}
+.integration-toolbar{max-width:1240px;margin:0 auto var(--space-5);display:flex;align-items:end;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-4);background:var(--surface-1);border:1px solid var(--border-soft);border-radius:var(--radius-lg)}
+.integration-toolbar label{margin:0;min-width:220px;color:var(--ink-muted);font-size:13px;font-weight:700}.integration-toolbar select{display:block;width:100%;margin-top:5px}
+.integration-grid{max-width:1240px;margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4)}
+.integration-card{padding:var(--space-6);background:var(--surface-1);border:1px solid var(--border-soft);border-radius:var(--radius-lg);box-shadow:var(--shadow-card);min-width:0}
+.integration-card-head{display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-bottom:var(--space-4)}.integration-category{font-size:11px;letter-spacing:.08em;font-weight:800;color:var(--ink-muted)}.integration-status{font-size:12px;font-weight:760;color:#8a5b16;background:#fff3dc;border-radius:999px;padding:6px 9px;white-space:nowrap}.integration-status.is-healthy{color:#08705f;background:var(--accent-soft)}
+.integration-card h3{font-size:19px;margin:0 0 4px}.integration-provider{font-weight:700;color:var(--ink-strong);margin-bottom:6px}.integration-card>p:not(.integration-provider){min-height:42px}
+.integration-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);margin:var(--space-5) 0}.integration-meta div{padding-top:var(--space-3);border-top:1px solid var(--border-soft)}.integration-meta dt{font-size:11px;color:var(--ink-muted);font-weight:700}.integration-meta dd{margin:3px 0 0;font-size:13px;font-weight:700}
+.integration-card details{border-top:1px solid var(--border-soft);border-bottom:0}.integration-card details ul{margin:0;padding-left:20px;color:var(--ink-muted);font-size:13px}.integration-card details li{margin:5px 0}.integration-actions{display:flex;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-5)}.integration-actions button{font-size:13px;padding:9px 12px;min-height:40px}
+@media(max-width:900px){.integration-grid{grid-template-columns:1fr}.integration-hero{flex-direction:column}.integration-hero-badge{white-space:normal}.integration-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){main{padding-left:var(--space-4);padding-right:var(--space-4)}.integration-hero{padding:var(--space-6);border-radius:var(--radius-lg)}.integration-summary{gap:var(--space-2)}.integration-summary>div{padding:var(--space-4)}.integration-summary strong{font-size:25px}.integration-meta{grid-template-columns:1fr}.integration-actions button{flex:1 1 100%}}
+
 </style><body><a class="skip" href="#main">Zum Inhalt springen</a><nav id="nav" aria-label="Hauptnavigation"></nav><header id="top"></header><main id="main" tabindex="-1"></main>
 <template id="art"><svg class="art" viewBox="0 0 440 320" aria-hidden="true">
 <defs><linearGradient id="iv" x2=".6" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e0f3f1"/></linearGradient><linearGradient id="teal" x2=".9" y2=".6"><stop stop-color="#21c9ab"/><stop offset="1" stop-color="#067769"/></linearGradient><filter id="sh" x="-60%" y="-60%" width="240%" height="240%"><feDropShadow dx="3" dy="13" stdDeviation="10" flood-color="#185d59" flood-opacity=".28"/></filter></defs>
@@ -518,9 +554,23 @@ function pause(){data.open=!data.open;save(data.open?'Buchung geöffnet':'Buchun
 function block(i){let t=times[i];data.off=data.off.includes(t)?data.off.filter(x=>x!==t):[...data.off,t];save('Verfügbarkeit geändert');render()}
 function practice(){return box('<h3>'+doctor+'</h3><p>Praxis am Park · Berlin</p><hr>'+row(tag(data.open?'Buchung geöffnet':'Buchung pausiert')+btn(data.open?'Pausieren':'Freigeben','pause()')))+title('Tägliche Verfügbarkeit')+box(row(times.map((t,i)=>btn(t,'block('+i+')',data.off.includes(t)?'x':'check',data.off.includes(t)?'':'selected')).join('')))}
 function stats(){return '<div class="grid">'+['Anfragen','Aktive Termine','Abgeschlossen','Storniert'].map((t,i)=>box('<small>'+t+'</small><br><strong>'+data.visits.filter(v=>[0,1,1,1,2,3][v.state]===i).length+'</strong>')).join('')+'</div>'}
+function integrationText(v){return ({'Synthetic only':'Nur Simulator','Synthetic verified':'Simulator geprüft','Not configured':'Nicht konfiguriert','Documentation required':'Dokumentation erforderlich','Sandbox configured':'Sandbox konfiguriert','Sandbox verified':'Sandbox geprüft','Live configured':'Live konfiguriert','Live verified':'Live geprüft','Degraded':'Beeinträchtigt','Connection failed':'Verbindung fehlgeschlagen','Disabled':'Deaktiviert'})[v]||v||'Unbekannt'}
+function integrationAction(key,action){if(!online)return toast('Im Offline-Modus nicht verfügbar');request('integration',{integration:key,action},render,action==='test'?'Simulator geprüft':action==='reconcile'?'Abgleich abgeschlossen':action==='enable'?'Simulator aktiviert':'Integration aktualisiert')}
+function integrationCard(item){
+ const status=integrationText(item.status),enabled=item.enabled===true
+ const prerequisites=(item.prerequisites||[]).map(x=>'<li>'+x+'</li>').join('')
+ return '<article class="integration-card" data-category="'+item.category+'" data-status="'+status+'"><div class="integration-card-head"><span class="integration-category">'+item.category+'</span><span class="integration-status '+(item.health==='healthy'?'is-healthy':'')+'">'+status+'</span></div><h3>'+item.name+'</h3><p class="integration-provider">'+item.provider+'</p><p>'+item.purpose+'</p><dl class="integration-meta"><div><dt>Betriebsmodus</dt><dd>'+ (item.mode==='synthetic'?'Synthetischer Simulator':item.mode)+'</dd></div><div><dt>Aktivierung</dt><dd>'+(enabled?'Für Simulator aktiv':'Nur Vorbereitung')+'</dd></div><div><dt>Letzte Prüfung</dt><dd>'+(item.lastCheck?stamp(item.lastCheck):'Noch nicht geprüft')+'</dd></div></dl><details><summary>Voraussetzungen</summary><ul>'+prerequisites+'</ul></details><div class="integration-actions">'+btn('Simulator prüfen',"integrationAction('"+item.id+"','test')",'activity')+(enabled?btn('Deaktivieren',"integrationAction('"+item.id+"','disable')",'x'):btn('Simulator aktivieren',"integrationAction('"+item.id+"','enable')",'check'))+btn('Abgleich',"integrationAction('"+item.id+"','reconcile')",'refresh')+'</div></article>'
+}
+function integrationCenter(){
+ const list=Object.values(data.integrations||{})
+ const checked=list.filter(x=>x.lastCheck).length,healthy=list.filter(x=>x.health==='healthy').length,active=list.filter(x=>x.enabled).length
+ return '<section class="integration-hero"><div><span class="workspace-kicker"><span class="live-dot"></span>Administration · Betriebsbereitschaft</span><h1>Integrationszentrum</h1><p>Alle externen Übergänge bleiben im synthetischen Modus, bis Verträge, Zugangsdaten, Zertifikate und Freigaben vorliegen.</p></div><span class="integration-hero-badge">Keine Live-Verbindung aktiviert</span></section><div class="integration-summary"><div><small>Registrierte Integrationen</small><strong>'+list.length+'</strong></div><div><small>Simulatoren geprüft</small><strong>'+checked+'</strong></div><div><small>Gesund</small><strong>'+healthy+'</strong></div><div><small>Aktive Simulatoren</small><strong>'+active+'</strong></div></div><section class="integration-toolbar" aria-label="Integrationen filtern"><label>Nach Kategorie<select aria-label="Nach Kategorie" onchange="filterIntegrations(this.value)"><option value="all">Alle Kategorien</option>'+[...new Set(list.map(x=>x.category))].map(x=>'<option>'+x+'</option>').join('')+'</select></label><button type="button" onclick="filterIntegrations(&quot;healthy&quot;)">Nur geprüft</button><button type="button" onclick="filterIntegrations(&quot;all&quot;)">Filter zurücksetzen</button></section><div id="integration-list" class="integration-grid">'+(list.map(integrationCard).join('')||empty('Keine Integrationen registriert'))+'</div>'
+}
+function filterIntegrations(category){document.querySelectorAll('#integration-list .integration-card').forEach(card=>{card.hidden=category!=='all'&&((category==='healthy'&&!card.querySelector('.integration-status.is-healthy'))||category!=='healthy'&&card.dataset.category!==category)})}
 function admin(){if(!page)return ''
 if(page===1)return practice()
 if(page===2&&online)return '';if(page===2)return title('Abrechnung vorbereiten')+(data.visits.filter(v=>v.state===4).map(v=>box('<h3>'+date(v.day)+' · '+services[v.type][0]+'</h3>'+row(tag(ins[v.ins])+tag('Nicht übermittelt')))).join('')||empty('Keine abgeschlossenen Termine'))
+if(page===3&&online)return integrationCenter()+(presenter?btn('Sitzung zurücksetzen','go(11)'):'')
 return ['MEDICAL OFFICE','MeetOne','KIM','Zahlungsdienst'].map((t,n)=>box(row('<b>'+t+'</b>'+demo+(progress('connection'+n)?tag('Test erfolgreich'):btn('Verbindung testen','connect('+n+')'))))).join('')+title('Aktivitäten')+box(data.events.map(t=>'<p>'+t+'</p>').join('')||'Keine Aktivitäten')+(presenter?btn('Sitzung zurücksetzen','go(11)'):'')}
 function view(){let v=data.visits[id];if(page===19)return documentDetail(v,docNumber);if(page===21)return tasks();if(page===22)return openCase(selectedKey,selectedCase)
 if(page===23)return title('Versicherungen')+insurancePanel()
