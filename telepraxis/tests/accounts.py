@@ -1,5 +1,6 @@
 import os,re,sys
 from playwright.sync_api import sync_playwright
+from wait_state import wait_until
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path=os.getenv('CHROME'),args=['--no-sandbox'])
  def open_account():
@@ -19,13 +20,13 @@ with sync_playwright() as pw:
  a.locator('[data-key=account] summary').click()
  click(a,'Code anfordern')
  a.locator('#code_account input').fill(a.locator('#code_account p').inner_text()[-6:])
- click(a,'Code prüfen');a.wait_for_function('data.flow.account===2')
- click(a,'Testkonto verwalten');click(a,'Zugang erstellen');a.wait_for_function('data.account?.status==="active"')
+ click(a,'Code prüfen');wait_until(a,'data.flow.account===2')
+ click(a,'Testkonto verwalten');click(a,'Zugang erstellen');wait_until(a,'data.account?.status==="active"')
  name,password,code=credentials(a)
  assert a.evaluate('data.account.identifier')==name
  saved=a.evaluate('revision')
  a.reload()
- a.wait_for_function('data.account?.status==="active"')
+ wait_until(a,'data.account?.status==="active"')
  assert a.evaluate('data.account.identifier')==name and a.evaluate('revision')==saved
  click(a,'Profil');click(a,'Testkonto verwalten')
  g=open_account()
@@ -36,7 +37,7 @@ with sync_playwright() as pw:
  alias,secret,recovery=credentials(g)
  assert alias==name and recovery!=code and secret!=password
  enter(g,name,secret);click(g,'Anmelden')
- g.wait_for_function('!owner && revision>=0 && data.flow.account===2')
+ wait_until(g,'!owner && revision>=0 && data.flow.account===2')
  assert g.locator('header select').count()==0
  assert g.evaluate('data.account.identifier')==name
  click(a,'Aktive Geräte')
