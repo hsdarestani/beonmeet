@@ -10,7 +10,10 @@ from contextlib import closing
 import sys
 if sys.flags.isolated:
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from provider_contracts import init_shadow, meeting_event, merge_shadow, identifier, appointment_hint
 from integration_runtime import (
+    IntegrationRuntimeError, ProviderResponseError, ConfigurationError,
+    reject_constant,
     RetryPolicy,
     WebhookVerificationError,
     idempotency_key,
@@ -72,6 +75,7 @@ def init():
         create table if not exists sessions(token text primary key,practice text,role integer,expires integer);
         create table if not exists invites(token text primary key,practice text,role integer,expires integer);
         create table if not exists events(practice text,revision integer,stamp integer,role integer,op text,visit text,primary key(practice,revision));
+        create table if not exists request_bindings(practice text,rid text,fingerprint text,primary key(practice,rid));
         create table if not exists receipts(practice text,rid text,primary key(practice,rid));
         create table if not exists integration_outbox(
             practice text not null, request_id text not null, provider text not null,
@@ -83,6 +87,10 @@ def init():
             practice text not null, provider text not null, request_id text not null,
             received_at integer not null, payload_hash text not null,
             primary key(practice,provider,request_id));
+        create index if not exists pending_by_service on integration_outbox(practice,provider,status,available_at);
+        create table if not exists integration_attempts(
+            practice text, request_id text, attempt integer, stamp integer, result text,
+            primary key(practice,request_id,attempt));
         """)
 class Reject(Exception):pass
 def require(cond,code=422):
@@ -140,6 +148,8 @@ def queue_outbox(c, practice, provider, operation, payload, request_id, now, *, 
         'insert or ignore into integration_outbox values(?,?,?,?,?,?,?,?,?,?,?)',
         (practice,key,provider,operation,body,status,attempts,now,error,now,now),
     )
+    existing=c.execute('select payload from integration_outbox where practice=? and request_id=?',(practice,key)).fetchone()
+    require(existing and json.loads(existing[0])==json.loads(body),409)
     return key
 
 def complete_outbox(c, practice, request_id, now, *, status, attempts=1, error=None):
@@ -152,10 +162,11 @@ def retry_outbox(c, practice, request_id, now, *, retry_after=None, error=None, 
     """Schedule a bounded retry or move an exhausted delivery to dead letter."""
     policy=policy or RetryPolicy()
     row=c.execute(
-        'select attempts from integration_outbox where practice=? and request_id=?',
+        'select attempts,status from integration_outbox where practice=? and request_id=?',
         (practice,request_id),
     ).fetchone()
     require(row is not None,404)
+    require(row[1] in ('failed','queued'),409)
     attempts=int(row[0])+1
     exhausted=attempts>=policy.max_attempts
     status='dead_letter' if exhausted else 'queued'
@@ -174,27 +185,125 @@ def process_integration_webhook(c, practice, provider, request_id, timestamp, si
     tenant and callback contract are supplied.
     """
     now=int(time.time()) if now is None else int(now)
-    seen={row[0] for row in c.execute(
-        'select request_id from integration_webhook_receipts where practice=? and provider=?',
-        (practice,provider),
-    )}
-    verify_webhook_signature(
-        raw_body,timestamp,signature,secret,request_id=request_id,seen_request_ids=seen,now=now,
-    )
+    if not isinstance(request_id,str) or not 1<=len(request_id)<=128 or not isinstance(raw_body,bytes) or len(raw_body)>256000:
+        raise WebhookVerificationError("Invalid delivery")
+    verify_webhook_signature(raw_body,timestamp,signature,secret,now=now)
     try:
-        payload=json.loads(raw_body)
-    except (TypeError,ValueError) as exc:
-        raise WebhookVerificationError('Webhook body is not valid JSON') from exc
-    validate_json_payload(payload)
+        payload=json.loads(raw_body,parse_constant=reject_constant)
+        validate_json_payload(payload)
+    except (TypeError,ValueError,RecursionError,IntegrationRuntimeError) as exc:
+        raise WebhookVerificationError('Invalid event') from exc
     body_hash=hashlib.sha256(raw_body).hexdigest()
-    c.execute(
-        'insert into integration_webhook_receipts values(?,?,?,?,?)',
+    operation='webhook.event'
+    if provider=='meetone' and 'occurred_at' in payload:
+        if str(payload.get('event')).startswith('appointment.'):
+            payload=appointment_hint(payload)
+            operation='webhook.appointment'
+        else:
+            payload=meeting_event(payload)
+    elif provider=='meetone':
+        # Compatibility with the previous internal contract, never retain
+        # credentials from an unversioned envelope.
+        public_id=payload.get('payload',{}).get('public_id')
+        if not isinstance(public_id,str) or not isinstance(payload.get('event'),str):
+            raise WebhookVerificationError('Invalid envelope')
+        payload=dict(event=payload['event'],public_id=public_id)
+    inserted=c.execute(
+        'insert or ignore into integration_webhook_receipts values(?,?,?,?,?)',
         (practice,provider,request_id,now,body_hash),
     )
+    if not inserted.rowcount:raise WebhookVerificationError('Webhook delivery was already processed')
     outbox_request=f'webhook:{provider}:{request_id}'
-    queue_outbox(c,practice,provider,'webhook.event',
+    queue_outbox(c,practice,provider,operation,
                  {'requestId':request_id,'payload':payload},outbox_request,now)
     return {'accepted':True,'duplicate':False,'requestId':request_id}
+
+
+def receive_meetone_event(c, scope, headers, body, secret, now=None):
+    """Call inside a tenant-bound transaction. Identical retries are ACKed.
+    The public synthetic server deliberately exposes no callback URL.
+    """
+    headers={k.lower():v for k,v in headers.items()}
+    timestamp=headers.get('x-webhook-timestamp')
+    sig=headers.get('x-webhook-signature-256')
+    rid=headers.get('x-request-id')
+    if not isinstance(body,bytes) or len(body)>256000:
+        raise WebhookVerificationError('Invalid receipt')
+    verify_webhook_signature(body,timestamp,sig,secret,now=now)
+    try:rid=identifier(rid)
+    except IntegrationRuntimeError as exc:raise WebhookVerificationError('Invalid receipt ID') from exc
+    old=c.execute('select payload_hash from integration_webhook_receipts where practice=? and provider=? and request_id=?',
+                  (scope,'meetone',rid)).fetchone()
+    if old:
+        if old[0]!=hashlib.sha256(body).hexdigest():raise WebhookVerificationError('Conflicting receipt')
+        return dict(accepted=True,duplicate=True,requestId=rid)
+    try:
+        event=validate_json_payload(json.loads(body,parse_constant=reject_constant))
+        if str(event.get('event')).startswith('appointment.'):appointment_hint(event)
+        else:meeting_event(event)
+    except (ValueError,RecursionError,IntegrationRuntimeError) as exc:
+        raise WebhookVerificationError('Unsupported provider event') from exc
+    return process_integration_webhook(c,scope,'meetone',rid,timestamp,sig,body,secret,now)
+
+
+def sync_appointment_event(c, client, now):
+    """Process a single hint on a dedicated connection. Keep I/O outside the
+    transaction and recheck the attempt number before applying the snapshot.
+    """
+    require(not c.in_transaction,409)
+    scope=client.scope
+    row=c.execute("""select request_id,payload,attempts from integration_outbox
+        where practice=? and provider='meetone' and operation='webhook.appointment'
+        and status='queued' and available_at<=? order by available_at,rowid limit 1""",(scope,now)).fetchone()
+    if not row:return 'idle'
+    rid,raw,n=row
+    item=None
+    retry=False
+    delay=None
+    try:
+        item=client.read_appointment(json.loads(raw)['payload']['payload']['id'])
+    except ConfigurationError:
+        raise
+    except ProviderResponseError as error:
+        retry=error.retryable
+        delay=error.retry_after
+    except (ValueError,TypeError,KeyError,IntegrationRuntimeError):
+        pass
+    with c:
+        c.execute('begin immediate')
+        current=c.execute("select attempts,status from integration_outbox where practice=? and request_id=?",
+                          (scope,rid)).fetchone()
+        if current!=(n,'queued'):return 'superseded'
+        if retry:
+            return retry_outbox(c,scope,rid,now,retry_after=delay,error='temporary_read_failure')
+        init_shadow(c)
+        if item is not None:
+            try:merge_shadow(c,scope,'appointment',item)
+            except IntegrationRuntimeError:item=None
+        status='succeeded' if item is not None else 'needs_review'
+        complete_outbox(c,scope,rid,now,status=status,attempts=n+1,
+                        error=None if item is not None else 'unresolved_appointment')
+        return status
+
+
+def consume_room_events(c, scope, now, limit=50):
+    """Process one bounded batch under BEGIN IMMEDIATE. No clinical side effects."""
+    init_shadow(c)
+    require(1<=limit<=100)
+    rows=c.execute("""select request_id,payload,attempts from integration_outbox
+        where practice=? and provider='meetone' and operation='webhook.event'
+        and status='queued' and available_at<=? order by created_at,rowid limit ?""",(scope,now,limit)).fetchall()
+    applied=0
+    for rid,raw,n in rows:
+        try:
+            event=json.loads(raw)['payload']['payload']
+            applied+=int(merge_shadow(c,scope,'room',event))
+        except (KeyError,ValueError,TypeError,IntegrationRuntimeError):
+            complete_outbox(c,scope,rid,now,status='needs_review',attempts=n+1,error='invalid_or_conflicting_event')
+        else:
+            complete_outbox(c,scope,rid,now,status='succeeded',attempts=n+1)
+    return applied
+
 # Roles: 0 patient, 1 physician, 2 practice operations.
 # Each tuple defines an ordered chain of decisions with a fixed set of choices.
 routes={
@@ -260,7 +369,23 @@ def case_action(d,r,m):
         if k=='coverage':
             f['proof']=0 if refused else 2
             f['evidence']=dict(route=choice0,state='review' if refused else 'confirmed',case=case['id'])
-        if k=='accessReview':f['licence']=0 if refused else int(time.time())+86400
+        if k=='practice' and (not refused or i==2):
+            d.setdefault('org',{}).setdefault('memberships',{})['doctor']=dict(
+                status='revoked' if refused else 'active',role=1,practice=choice0,at=int(time.time()))
+        if k=='staffing':
+            d.setdefault('org',{})['rota']=dict(status='escalated' if refused else 'covered',
+                shift=['Frühdienst','Spätdienst','Nachtdienst'][choice0],at=int(time.time()))
+        if k=='clinicInvite':
+            case.update(invitation='declined' if refused else 'accepted')
+        if k=='lab':
+            case['result']='consent_denied' if refused else ['discussion','in_person','follow_up'][choice]
+        if k=='consent':
+            case['resolution']='appealed' if choice else ['export','correction','retention_review'][choice0]
+            d.setdefault('org',{}).setdefault('privacy',[]).append(dict(
+                id=case['id'],kind=choice0,status=case['resolution'],at=int(time.time())))
+        if k=='accessReview':
+            f['licence']=0 if refused else int(time.time())+86400
+            f.pop('licensedSpec',None)
         if k=='benefits':
             f['enrolled']=0 if refused else choice0+1
             f['contract']={key:case.get(key,day()) for key in ('validFrom','validUntil')}
@@ -287,8 +412,59 @@ def calendar_action(d,m):
         existing.update(values)
     d['schedule'][date]=sorted(existing)
 
+def verified_date(value):
+    require(type(value) is str and len(value)==10)
+    try: require(str(dt.date.fromisoformat(value))==value)
+    except ValueError: raise Reject(422)
+    return value
+
+def finance_state(d):
+    fin=d.setdefault('finance',{})
+    for k in ('contracts','ledger','disputes','settlements'):
+        fin.setdefault(k,[])
+    fin.setdefault('prices',{'0':0,'1':2400,'2':0,'3':3500})
+    fin.setdefault('eligibility',{})
+    return fin
+
+def reconcile_payments(d, fin, actor):
+    # Rebuild from immutable event references, including pre-migration visits.
+    # A payment request has no cash effect until an actual capture or refund.
+    known={e['ref']:e for e in fin['ledger'] if e.get('action')=='payment'}
+    refs=set()
+    total=0
+    discrepancies=set()
+    for visit in d['visits']:
+        entries=visit.get('entries',[])
+        paid=visit.get('pay',0)
+        if [x['stage'] for x in entries]!=list(range(1,paid+1)):
+            discrepancies.add(visit['uid'])
+        for event in entries:
+            ref=event['ref']
+            expected={1:1,2:0,3:-1}[event['stage']]*visit.get('amount',3500)
+            if ref in refs or event['cents']!=expected:
+                discrepancies.add(visit['uid'])
+                continue
+            refs.add(ref)
+            row=dict(action='payment',uid=visit['uid'],**event)
+            if ref in known and known[ref]!=row:
+                discrepancies.add(visit['uid'])
+                continue
+            if ref not in known:fin['ledger'].append(row)
+            total+=event['cents']
+    for ref,entry in known.items():
+        if ref not in refs:discrepancies.add(entry['uid'])
+    snapshot=dict(total=total,status='mismatch' if discrepancies else 'reconciled',
+                  entries=len(refs),issues=len(discrepancies),
+                  checkpoint=digest(json.dumps([sorted(refs),total,sorted(discrepancies)])))
+    if not fin['settlements'] or fin['settlements'][-1].get('checkpoint')!=snapshot['checkpoint']:
+        fin['settlements'].append(dict(snapshot,id=uid(),at=int(time.time()),actor=actor))
+
+def doctor_blocked(d):
+    return d.get('org',{}).get('memberships',{}).get('doctor',{}).get('status')=='revoked'
+
 def apply(d,r,m,check=True):
     op=m['op']; f=d['flow']; visits=d['visits']
+    if r==1:require(not doctor_blocked(d),403)
     if op=='integration':
         # Integration operations are administration-only and never accept raw
         # credentials.  They operate on synthetic health probes and durable
@@ -300,19 +476,22 @@ def apply(d,r,m,check=True):
         require(type(key) is str and key in registry,404)
         require(action in ('test','enable','disable','retry','reconcile'),422)
         item=registry[key]; now=int(time.time())
-        if action in ('test','retry'):
-            item.update(lastCheck=now,health='healthy',lastResult='Synthetic contract probe passed',status='Synthetic verified')
-            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='passed'))
-            item['failures']=[]
-        elif action=='reconcile':
-            item.update(lastSync=now,lastResult='Synthetic reconciliation completed',health='healthy',status='Synthetic verified')
-            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='reconciled'))
-        elif action=='enable':
-            item['enabled']=True
-            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='synthetic-only'))
-        elif action=='disable':
-            item['enabled']=False
-            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='disabled'))
+        index=next(i for i,entry in enumerate(INTEGRATION_CATALOG) if entry[0]==key)
+        adapter=adapters[index]
+        if action in ('test','retry','reconcile'):
+            status=d.get('jobs',{}).get(str(index+1),{}).get('status','success')
+            outcome=adapter.execute({adapter.field:adapter.values[0]},status,{},uid(),now)
+            ok=outcome['status']=='success'
+            item.update(lastCheck=now,probeOK=ok,health='healthy' if ok else 'degraded',
+                        lastResult='Synthetic contract probe passed' if ok else status,
+                        status='Synthetic verified' if ok else 'Degraded')
+            if action=='reconcile' and ok:
+                item.update(lastSync=now,lastResult='Synthetic reconciliation completed')
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result=outcome['status']))
+        else:
+            if action=='enable':require(item['mode']=='synthetic' and item.get('probeOK') and item.get('lastCheck'),409)
+            item['enabled']=action=='enable'
+            item.setdefault('history',[]).insert(0,dict(action=action,at=now,result='synthetic-only' if item['enabled'] else 'disabled'))
         item['history']=item.get('history',[])[:20]
         return ''
     if op=='org':
@@ -327,6 +506,8 @@ def apply(d,r,m,check=True):
         elif action in patient_actions: permit(r,0)
         else: raise Reject(422)
         now=int(time.time())
+        if action in ('membership_grant','membership_revoke'):
+            require(m.get('member','doctor')=='doctor' and m.get('memberRole',1)==1)
         if action=='membership_grant':
             org.setdefault('memberships',{})[str(m.get('member','doctor'))]=dict(role=number(m.get('memberRole',1),2),status='active',at=now)
         elif action=='membership_revoke':
@@ -334,8 +515,17 @@ def apply(d,r,m,check=True):
         elif action=='tenant_verify':
             org.update(verified=bool(m.get('verified',True)),name=str(m.get('name','Praxis am Park'))[:100])
         elif action=='credential_review':
+            permit(r,2)
+            require(type(m.get('approved',True)) is bool and type(m.get('kv',True)) is bool)
+            specialty=m.get('scope','Allgemeinmedizin')
+            specialties=['Allgemeinmedizin','Dermatologie','Innere Medizin']
+            require(specialty in specialties)
+            f['licensedSpec']=specialties.index(specialty)
+            f['licence']=now+86400 if m.get('approved',True) and m.get('kv',True) else 0
             org.setdefault('credentials',[]).append(dict(scope=str(m.get('scope','Allgemeinmedizin'))[:80],kv=bool(m.get('kv',True)),status='verified' if m.get('approved',True) else 'rejected',at=now))
         elif action=='mfa_enroll':
+            permit(r,1)
+            require(f.get('mfa')==2,403)
             org['mfa']=dict(status='verified',method='synthetic-code',at=now)
         elif action=='patient_invite':
             org.setdefault('patientInvites',[]).append(dict(id=uid(),status='issued',patient=str(m.get('patient','synthetic'))[:80],at=now))
@@ -346,10 +536,22 @@ def apply(d,r,m,check=True):
             days=number(m.get('days',3650),36500); require(days>=30); org['retention']=dict(days=days,immutable=True,at=now)
         elif action=='incident':
             status=str(m.get('status','contained')); require(status in ('open','contained','communicated','recovered'))
+            prior=org.get('incident',{}).get('status')
+            require(status in {None:('open','contained'),'open':('contained',),'contained':('communicated','recovered'),
+                               'communicated':('recovered',),'recovered':('open','contained')}.get(prior,()),409)
+            org.setdefault('incidentHistory',[]).append(dict(status=status,at=now))
             org['incident']=dict(status=status,summary=str(m.get('summary','Synthetic service event'))[:160],at=now)
             f['interrupted']=0 if status=='recovered' else 1
+            f['incidentNotice']=int(status=='communicated')
         elif action=='content':
-            org.setdefault('content',{}).update(language='de',claims=str(m.get('claims','Synthetic demo only'))[:240],regions=list(m.get('regions',['DE']))[:8],published=bool(m.get('published',True)),at=now)
+            regions=m.get('regions',['BE','BB'])
+            require(type(regions) is list and 0<len(regions)<=2 and all(x in ('BE','BB') for x in regions))
+            require('claims' not in m and type(m.get('published',True)) is bool)
+            version=org.get('content',{}).get('version',0)+1
+            org['content']=dict(version=version,language='de',regions=[code for code in ('BE','BB') if code in regions],
+                                published=m.get('published',True),at=now)
+            org.setdefault('contentHistory',[]).append(dict(org['content']))
+            org['contentHistory']=org['contentHistory'][-30:]
         elif action=='rota':
             status=str(m.get('status','assigned')); require(status in ('assigned','escalated','covered','uncovered'))
             org['rota']=dict(status=status,shift=str(m.get('shift','day'))[:20],slaMinutes=number(m.get('slaMinutes',30),1440),at=now)
@@ -385,6 +587,8 @@ def apply(d,r,m,check=True):
             jobs=d.setdefault('jobs',{}); jobs[str(service)]=provider.submit(service,m.get('outcome','success'),jobs.get(str(service),{}),m)
             clinical.append(dict(action=action,service=service,status=jobs[str(service)]['status'],at=now,ref=jobs[str(service)]['reference'])); return ''
         require(v and not v.get('revoked'),404)
+        if r==0 and v.get('child'):require(f.get('guardian')==2,403)
+        if r==1:require(f.get('licence',now+1)>now,403)
         if action=='review':
             require(r==1 and v['state'] in (2,3,4) and v.get('checked'),403)
             eligible=bool(v.get('ins') in (0,1,2) and v.get('consent'))
@@ -406,37 +610,61 @@ def apply(d,r,m,check=True):
             return v['uid']
         if action=='pharmacy':
             require(r==0 and v['state']==4 and v.get('signed') and not v.get('revoked'),403); require(m.get('consent') is True and m.get('route') in (0,1),409)
+            require(0 in v['docs'] and not v.get('redeemed') and v.get('rxExpires',now+1)>now,409)
+            require(m.get('version',v.get('version'))==v.get('version'),409)
             v['fulfillment']=dict(ref=uid(),route=m['route'],state=0,accepted=now,events=[[0,now]],version=v.get('version',1)); v['redeemed']=True; v['route']=m['route']; clinical.append(dict(action=action,uid=v['uid'],route=m['route'],at=now)); return v['uid']
         if action=='laboratory':
             require(v['state'] in (1,2,3,4),409)
             if r==0: require(m.get('consent') is True,409)
             if r==1 and v['state']>=2: require(v.get('checked') is True,403)
             status=m.get('status','ordered'); require(status in ('ordered','received','rejected'),422)
-            v.setdefault('laboratory',[]).append(dict(status=status,order=uid(),at=now,result=m.get('result','synthetic result'))); clinical.append(dict(action=action,uid=v['uid'],status=status,at=now)); return v['uid']
+            items=v.setdefault('laboratory',[])
+            prior=items[-1] if items else {}
+            if status=='ordered':
+                require(prior.get('status')!='ordered',409)
+                require(m.get('consent') is True,409)
+                order=uid()
+            else:
+                permit(r,1)
+                require(prior.get('status')=='ordered' and m.get('order',prior['order'])==prior['order'],409)
+                order=prior['order']
+            items.append(dict(status=status,order=order,at=now,result='synthetic' if status=='received' else None)); clinical.append(dict(action=action,uid=v['uid'],status=status,at=now)); return v['uid']
         if action=='assessment':
             require(v.get('async') and v['state'] in (0,1,2,3),409)
             if r==0: require(m.get('consent') is True,409)
-            v['assessment']=dict(status=m.get('status','pending'),at=now,decision=m.get('decision','physician review')); clinical.append(dict(action=action,uid=v['uid'],status=v['assessment']['status'],at=now)); return v['uid']
+            status=m.get('status','pending')
+            require(status in ('pending','accepted','declined','in_person'))
+            if status!='pending':permit(r,1)
+            require(v.get('assessment',{}).get('status','pending')=='pending',409)
+            v['assessment']=dict(status=status,at=now,decision='physician review'); clinical.append(dict(action=action,uid=v['uid'],status=v['assessment']['status'],at=now)); return v['uid']
     if check and d.get('example'):
         for service in provider.dependencies(m):
             status=d.get('jobs',{}).get(str(service),{}).get('status','success')
             require(status=='success',{'pending':425,'rejected':424,'error':502}.get(status,422))
     if op=='finance':
             action=m.get('action')
-            require(action in ('price','eligibility','contract','reconcile','dispute','settlement'),422)
+            require(action in ('price','eligibility','contract','reconcile','dispute','resolve','settlement'),422)
             permit(r,0,1,2)
-            fin=d.setdefault('finance',{'prices':{'0':0,'1':2400,'2':0,'3':3500},'eligibility':{},'contracts':[],'ledger':[],'disputes':[],'settlements':[]})
+            fin=finance_state(d)
             if action=='price':
                 route=number(m.get('route',d.get('ins',0)),2); service=number(m.get('service',0),3)
-                amount={0:0,1:2400,2:0,3:3500}[service if service else route]
+                amount=(3500,2400,2900,3200)[service] if route else 0
                 fin['prices'][str(route)]=amount; fin['ledger'].append(dict(action='price',route=route,amount=amount,at=int(time.time()),actor=r))
             elif action=='eligibility':
-                route=number(m.get('route',d.get('ins',0)),2); eligible=bool(m.get('eligible',route in (0,1)))
-                effective=m.get('effective',day()); require(type(effective) is str and len(effective)==10,422)
+                route=number(m.get('route',d.get('ins',0)),2)
+                eligible=route in (0,1)
+                prior=fin['eligibility'].get(str(route))
+                if r!=2 and prior and prior.get('actor')==2:return ''
+                if r==2 and 'eligible' in m:
+                    require(type(m['eligible']) is bool)
+                    eligible=m['eligible']
+                effective=verified_date(m.get('effective',day()))
                 fin['eligibility'][str(route)]={'eligible':eligible,'effective':effective,'reason':m.get('reason','synthetic check'),'at':int(time.time()),'actor':r}
             elif action=='contract':
                 permit(r,2);start,end=m.get('validFrom',day()),m.get('validUntil',day(30))
-                require(type(start) is str and type(end) is str and len(start)==10 and len(end)==10 and start<=end,422)
+                require(verified_date(start)<=verified_date(end) and end>=day(),422)
+                require(m.get('name','Selektivvertrag Demo')=='Selektivvertrag Demo' and m.get('status','approved')=='approved')
+                require(not any(x['validFrom']<=end and x['validUntil']>=start for x in fin['contracts']),409)
                 fin['contracts'].append({'id':uid(),'name':m.get('name','Selektivvertrag Demo'),'validFrom':start,'validUntil':end,'status':m.get('status','approved'),'at':int(time.time()),'actor':r})
             elif action=='reconcile':
                 permit(r,2);uidv=m.get('uid');visit=next((x for x in d['visits'] if x.get('uid')==uidv),None);require(visit is not None,404)
@@ -444,23 +672,70 @@ def apply(d,r,m,check=True):
                 visit['reconciliation']={'status':status,'reference':m.get('reference',visit.get('invoice',uid())),'at':int(time.time())}
                 fin['ledger'].append({'action':'reconcile','uid':uidv,'status':status,'at':int(time.time()),'actor':r})
             elif action=='dispute':
-                permit(r,0,2);fin['disputes'].append({'id':uid(),'uid':m.get('uid'),'reason':str(m.get('reason','Prüfung angefordert'))[:240],'status':'open','at':int(time.time()),'actor':r})
+                permit(r,0,2)
+                require(v and v.get('pay') and (r or not v.get('child') or f.get('guardian')==2),403)
+                require(not any(x['uid']==v['uid'] for x in fin['disputes']),409)
+                category=m.get('category','amount')
+                require(category in ('amount','duplicate','refund'))
+                now=int(time.time())
+                fin['disputes'].append(dict(id=uid(),uid=v['uid'],category=category,
+                    status='open',at=now,actor=r,history=[dict(status='open',at=now,actor=r)]))
+            elif action=='resolve':
+                permit(r,2)
+                case=next((x for x in fin['disputes'] if x['id']==m.get('dispute')),None)
+                require(v and case and case['uid']==v['uid'] and case['status']=='open',409)
+                decision=m.get('decision')
+                require(decision in ('confirmed','refund_requested'))
+                if decision=='refund_requested':
+                    require(v['state']==5 and v.get('pay')==1,409)
+                    # Queue a request only. A separate payment command approves it.
+                    v['pay']=2
+                    event=dict(stage=2,cents=0,at=int(time.time()),ref=uid())
+                    v.setdefault('entries',[]).append(event)
+                    fin['ledger'].append(dict(action='payment',uid=v['uid'],**event))
+                case['status']=decision
+                case.setdefault('history',[]).append(dict(status=decision,at=int(time.time()),actor=r))
             elif action=='settlement':
-                permit(r,1,2);total=sum(x.get('cents',0) for x in fin['ledger'] if x.get('action')=='payment')
-                fin['settlements'].append({'id':uid(),'total':total,'status':'reconciled','at':int(time.time()),'actor':r,'entries':len(fin['ledger'])})
+                permit(r,1,2)
+                reconcile_payments(d,fin,r)
             return ''
     if op=='case':return case_action(d,r,m)
     if op=='schedule':
         permit(r,1,2);calendar_action(d,m);return ''
+    if op=='intakeDraft':
+        permit(r,0)
+        b=m['booking']
+        require(type(b) is dict and b.get('qversion')==f.get('qversion',1),409)
+        fields={k:number(b.get(k,0),n) for k,n in dict(type=3,ins=2,sym=3,dur=2,spec=2,question=2,answer=2,file=2).items()}
+        require(fields['question']==f.get('question',0),409)
+        require(not b.get('child') or f.get('guardian')==2,403)
+        if b.get('receipt'):
+            require(b['receipt']==f.get('attachment') and 'pendingFile' in d,409)
+            fields['receipt']=b['receipt']
+        d['intakeDraft']=dict(fields,child=bool(b.get('child')),express=bool(b.get('express')),
+                              qversion=b['qversion'],day=day(1),time='',docs=[],state=0,at=int(time.time()))
+        d['intakeDraft']['async']=bool(b.get('async'))
+        return ''
+    if op=='discardIntake':
+        permit(r,0)
+        d.pop('intakeDraft',None)
+        d.pop('pendingFile',None)
+        f.pop('attachment',None)
+        return ''
     if op=='book':
         require(f.get('licence',int(time.time())+1)>time.time(),409)
-        require(f.get('interrupted')!=1,409)
+        require(not doctor_blocked(d) and f.get('interrupted')!=1,409)
         require(m['booking'].get('qversion',1)==f.get('qversion',1),409)
         permit(r,0)
         require(d['open'] and len(visits)<80,409)
         b=m['booking']
         a={k:number(b.get(k,0),n) for k,n in dict(type=3,ins=2,sym=3,dur=2,spec=2,question=2,answer=2,file=2).items()}
         require(not f.get('catalog') or not a['type'])
+        require(f.get('licensedSpec',a['spec'])==a['spec'],409)
+        if a['ins']!=2:
+            evidence=d.get('finance',{}).get('eligibility',{}).get(str(a['ins']))
+            if evidence and evidence.get('actor')==2 and evidence.get('effective','')<=day():
+                require(evidence['eligible'],409)
         require(b.get('consent') is True)
         require(a['question']==f.get('question',0) and (not a['question'] or a['answer']),409)
         require(not b.get('child') or f.get('guardian')==2)
@@ -489,6 +764,7 @@ def apply(d,r,m,check=True):
             v.update(a)
             v.setdefault('timeline',[]).append([0,int(time.time())])
         else:
+            d.pop('intakeDraft',None)
             v=dict(a,uid=uid(),timeline=[[0,int(time.time())]]);visits.insert(0,v)
     elif op=='availability':
         permit(r,1,2)
@@ -526,6 +802,7 @@ def apply(d,r,m,check=True):
         else:
             require(k in allow[r].split(),403)
             if k in ['question','catalog','city','topic']:number(p,1 if k in ['catalog','city'] else 2)
+            elif k=='reminder':require(p in (0,1))
             elif k=='staff':require((f.get(k,0),p) in [(0,1),(1,2),(2,3),(3,1)],409)
             else:require(p==f.get(k,0)+1,409)
 
@@ -533,7 +810,16 @@ def apply(d,r,m,check=True):
     else:
         require(v,404);s=v['state']
         if r==0 and v.get('child'):require(f.get('guardian')==2,403)
-        if op=='claim':
+        if op=='encounterDraft':
+            permit(r,1)
+            require(s==3 and v.get('checked') and f.get('licence',int(time.time())+1)>time.time(),403)
+            require(m.get('draftVersion',0)==v.get('draftVersion',0),409)
+            fields={k:number(m.get(k,0),n) for k,n in dict(note=2,plan=2,finding=2,code=1,rx=2,leave=2,referral=2).items()}
+            docs=m.get('docs',[])
+            require(type(docs) is list and len(docs)<=3)
+            fields['docs']=sorted(set(number(i,2) for i in docs))
+            v.update(draft=fields,draftVersion=v.get('draftVersion',0)+1,draftAt=int(time.time()))
+        elif op=='claim':
             permit(r,2);require(s==4 and not v.get('revoked') and v.get('sent'))
             stage=number(m['stage'],4)
             require((v.get('claim',0),stage) in ((0,1),(1,2),(1,3),(3,1),(2,4)),409)
@@ -548,12 +834,13 @@ def apply(d,r,m,check=True):
             require((s,t) in allowed,403)
             if t==5 and r==1:v['decline']=number(m.get('decline'),2)
             if t==3:
+                require(f.get('licensedSpec',v.get('spec',0))==v.get('spec',0),403)
                 require(f.get('interrupted')!=2 or v.get('async'),409)
                 require(v.get('checked') or m.get('verified') is True)
                 v.update(checked=True,proof=number(m.get('proof',0),2))
             if t==1 and s==0:
                 require(f.get('licence',int(time.time())+1)>time.time(),403)
-                require(v.get('spec',0) in (0,1,2),409)
+                require(v.get('spec',0) in (0,1,2) and f.get('licensedSpec',v.get('spec',0))==v.get('spec',0),409)
                 v['assignedAt']=int(time.time())
             if t==1 and s==0 and v.get('instant'):
                 require(not any(x.get('instant') and x['state']==0 and x['spec']==v['spec'] and (x['created'],x.get('sequence',0))<(v['created'],v.get('sequence',0)) for x in visits),409)
@@ -563,7 +850,7 @@ def apply(d,r,m,check=True):
             permit(r,1);require(s in [0,1,2]);v['checked']=True
         elif op=='requeue':
             permit(r,1);require(s==0);v.update(alt=not v.get('alt'),reason=number(m.get('reason',0),1),assignedAt=int(time.time()))
-            v.setdefault('assignmentHistory',[]).append(dict(clinician='Dr. Paul Hahn' if v.get('alt') else doctor,reason=v.get('reason',0),at=int(time.time())))
+            v.setdefault('assignmentHistory',[]).append(dict(clinician='Dr. Paul Hahn' if v.get('alt') else 'Dr. Jonas Weber',reason=v.get('reason',0),at=int(time.time())))
         elif op=='message':
             permit(r,0,1);require(s in (2,3))
             chat=v.setdefault('chat',[]);require(len(chat)<120);phrase=m['phrase']
@@ -573,6 +860,8 @@ def apply(d,r,m,check=True):
             chat.append([r,phrase])
         elif op=='release':
             permit(r,1);require(s==3 and v.get('checked'))
+            require(m.get('draftVersion',0)==v.get('draftVersion',0),409)
+            for k in ('draft','draftAt','draftVersion'):v.pop(k,None)
             doc=m['docs'];require(type(doc) is list and 3 in doc and len(doc)<=4)
             v.update({k:number(m.get(k,0),n) for k,n in dict(note=2,plan=2,finding=2,code=1,rx=2,leave=2,referral=2).items()})
             require(f.get('licence',int(time.time())+1)>time.time(),403)
@@ -598,6 +887,7 @@ def apply(d,r,m,check=True):
             amount=v.setdefault('amount',3500)
             v.setdefault('invoice',uid())
             v.setdefault('entries',[]).append(dict(stage=p,cents={1:amount,2:0,3:-amount}[p],at=int(time.time()),ref=uid()))
+            finance_state(d)['ledger'].append(dict(action='payment',uid=v['uid'],**v['entries'][-1]))
         elif op=='redeem':
             permit(r,0);require(s==4 and 0 in v['docs'] and not v.get('redeemed'))
             require(v.get('signed') and not v.get('revoked'),403)
@@ -623,13 +913,27 @@ def project(d,r):
     # Integration configuration is a privileged operational surface.  Keep it
     # out of patient and clinician projections even though the same practice
     # record stores the registry.
-    if r!=2:out.pop('integrations',None)
+    notice=out.get('org',{}).get('content',{})
+    if r==0 and notice.get('published') and notice.get('version'):
+        out['notice']={k:notice[k] for k in ('regions','version','at')}
+    if r!=2:
+        out.pop('integrations',None)
+        out.pop('org',None)
+    if r!=1:out['flow'].pop('mfa',None)
+    if r==0:
+        out['canRequest']=not doctor_blocked(d) and d['flow'].get('licence',int(time.time())+1)>time.time()
+    if r!=0:
+        for key in ('account','access','privacyRequest','reminder'):out['flow'].pop(key,None)
     contract=out['flow'].get('contract')
     if contract and not contract['validFrom']<=day()<=contract['validUntil']:
         out['flow']['enrolled']=0
+    if r or (out.get('intakeDraft',{}).get('child') and out['flow'].get('guardian')!=2):
+        out.pop('intakeDraft',None)
     if not r and out['flow'].get('guardian')!=2:
         out['visits']=[visit for visit in out['visits'] if not visit.get('child')]
         out.pop('dependent',None)
+    if r!=2 and not out.get('example'):
+        out.pop('jobs',None)
     if r==1:
         out.pop('tickets',None)
         for key in ('topic','ticket'):out['flow'].pop(key,None)
@@ -638,6 +942,10 @@ def project(d,r):
     queue=sorted((x for x in out['visits'] if x.get('instant') and not x.get('async') and x['state']==0),key=lambda x:(x.get('created',0),x.get('sequence',0)))
     for x in out['visits']:
         x.pop('upload',None)
+        draft=x.pop('draft',None)
+        if r==1 and draft and x['state']==3:x.update(draft)
+        if r!=1:
+            for field in ('draftAt','draftVersion','assignmentHistory'):x.pop(field,None)
         if x in queue:x['position']=[v for v in queue if v['spec']==x['spec']].index(x)+1
         if not x.get('instant') and x['state']<4:
             x['startsAt']=int(dt.datetime.fromisoformat(x['day']+'T'+x['time']).replace(tzinfo=zone).timestamp())
@@ -651,12 +959,18 @@ def project(d,r):
         else:
             for field in ('pay','invoice','entries'):x.pop(field,None)
     if 'finance' in out:
-        if r==0: out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','disputes')}
+        if r==0:
+            out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','disputes')}
+            allowed={v['uid'] for v in out['visits']}
+            out['finance']['disputes']=[x for x in out['finance'].get('disputes',[]) if x['uid'] in allowed]
         elif r==1: out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','settlements')}
     if r!=0:
         out['flow'].pop('attachment',None)
         for key in ('account','contact','aliases','identifier','primaryId'):out.pop(key,None)
     if r==2:
+        out.pop('clinical',None)
+        for k in ('city','proof','guardian','contract','enrolled','asyncRx','attachment'):
+            out['flow'].pop(k,None)
         out['org']=json.loads(json.dumps(d.get('org',{})))
         out.pop('ins',None)
         out.pop('dependent',None)
@@ -789,14 +1103,51 @@ def example_session(c,token,m):
     require(c.execute('select 1 from sessions where token=? and expires>?',(digest(isolated),now)).fetchone(),401)
     return transact(c,isolated,m)
 
+def reconcile_outbox(c,pid,d,key,now,retry=False):
+    """Retry only known synthetic transport errors. Never commit a rejected
+    business mutation, retry an ambiguous write or invoke a real provider.
+    """
+    item=d['integrations'][key]
+    index=next(i for i,x in enumerate(INTEGRATION_CATALOG) if x[0]==key)
+    adapter=adapters[index]
+    # Include operation names from the initial outbox schema.
+    args=(pid,key,adapter.operation.lower(),adapter.operation)
+    where="practice=? and provider in (?,?) and operation=?"
+    if retry:
+        require(item['enabled'],409)
+        rows=c.execute("select request_id,payload,attempts from integration_outbox where "+where+
+                       " and status in ('queued','failed') and last_error='error' and available_at<=? order by available_at limit 25",args+(now,)).fetchall()
+        for rid,payload,n in rows:
+            outcome=d.get('jobs',{}).get(str(index+1),{}).get('status','success')
+            result=adapter.execute(json.loads(payload)['payload'],outcome,{},rid,now)
+            c.execute('insert into integration_attempts values(?,?,?,?,?)',(pid,rid,n+1,now,result['status']))
+            if outcome=='error':retry_outbox(c,pid,rid,now,error=outcome)
+            else:
+                status={'pending':'needs_review','timeout':'needs_review','rejected':'dead_letter','success':'recovered'}[outcome]
+                complete_outbox(c,pid,rid,now,status=status,attempts=n+1,error=None if outcome=='success' else outcome)
+    counts=dict(c.execute("select status,count(*) from integration_outbox where "+where+" group by status",args))
+    item['counts']=counts
+    item['failures']=[dict(status=st,attempts=n,reason=err,at=t) for st,n,err,t in
+        c.execute("select status,attempts,last_error,updated_at from integration_outbox where "+where+
+                  " and status not in ('succeeded','recovered') order by updated_at desc limit 10",args)]
+    if item['failures']:
+        item.update(health='degraded',status='Degraded',lastResult='Unresolved deliveries')
+
+    if retry:item['lastSync']=now
+
+
 def dispatch(c,pid,d,role,m,now):
     """Validate the entire local change before any simulated delivery."""
     candidate=json.loads(json.dumps(d))
     vid=apply(candidate,role,m,check=False)
+    if m['op']=='integration':
+        reconcile_outbox(c,pid,candidate,m['integration'],now,m['action']=='retry')
+
     service_ids=provider.dependencies(m)
     if m['op']=='payment' and m['value']==2:service_ids=[]
     if m['op']=='transition' and m['target']==3:service_ids=[9,10]
-    if m['op']=='finance':service_ids=[7,8,14]
+    if m['op']=='finance':
+        service_ids={'eligibility':[14],'contract':[14],'reconcile':[7,8]}.get(m['action'],[])
     if m['op']=='case' and m['kind']=='clinicInvite':service_ids=[12]
     if m['op']=='release' and 2 in m['docs']:service_ids.append(3)
     if m['op'] in ('correct','revoke'):
@@ -814,22 +1165,25 @@ def dispatch(c,pid,d,role,m,now):
                    14:m.get('choice')==1,16:m.get('choice')==1,17:m.get('choice')==1}
         payload={adapter.field:adapter.values[int(alternate.get(service,False))]}
         outbox_request=queue_outbox(
-            c,pid,str(adapter.operation).lower(),adapter.operation,payload,
+            c,pid,INTEGRATION_CATALOG[service-1][0],adapter.operation,payload,
             f'{m["rid"]}:{service}',now,
         )
         result=adapter.execute(payload,status,{},m['rid'],now)
         # Keep identifiers and typed synthetic responses only, never SDP or messages.
         c.execute('insert into deliveries values(?,?,?,?,?,?,?,?,?)',
                   (pid,m['rid'],service,now,role,m['op'],vid,status,json.dumps(result['history'][0])))
-        complete_outbox(
-            c,pid,outbox_request,now,status='succeeded' if status=='success' else 'failed',
-            attempts=1,error=None if status=='success' else status,
-        )
+        c.execute('insert into integration_attempts values(?,?,?,?,?)',(pid,outbox_request,1,now,status))
+        if status=='error':
+            retry_outbox(c,pid,outbox_request,now,error=status)
+        else:
+            final={'success':'succeeded','pending':'needs_review','timeout':'needs_review','rejected':'dead_letter'}[status]
+            complete_outbox(c,pid,outbox_request,now,status=final,attempts=1,error=None if status=='success' else status)
         if status!='success':
             return None,dict(pending=425,rejected=424,error=502,timeout=504)[status]
     if m['op'] in ('release','correct'):
         visit=next(x for x in candidate['visits'] if x['uid']==vid)
         visit.update(signature=dict(reference=uid(),at=now,version=visit['version']),rxExpires=now+28*86400)
+    d.clear()
     d.update(candidate)
     return vid,None
 
@@ -844,7 +1198,7 @@ def transact(c,token,m):
         account=c.execute('select a.practice,a.password,a.recovery,p.expires from accounts a join practices p on p.id=a.practice where a.name=?',(name,)).fetchone()
         require(account and secrets.compare_digest(account[2 if op=='recover' else 1],digest(secret)),403)
         pid=account[0]
-        if account[3] <= now:c.execute('update practices set expires=? where id=?',(now+86400,pid))
+        require(account[3]>now,403)
         if op=='recover':
             password=secrets.token_urlsafe(18);recovery=secrets.token_urlsafe(24)
             c.execute('update accounts set password=?,recovery=? where name=?',(digest(password),digest(recovery),name))
@@ -860,7 +1214,7 @@ def transact(c,token,m):
     elif op=='start' and not session:
         for table in ('sessions','invites','practices'):
             c.execute('delete from '+table+' where expires<=?',(now,))
-        for table in ('events','receipts','codes','downloads','deliveries','integration_outbox','integration_webhook_receipts','accounts'):
+        for table in ('events','receipts','request_bindings','codes','downloads','deliveries','integration_outbox','integration_attempts','integration_webhook_receipts','accounts'):
             c.execute('delete from '+table+' where practice not in(select id from practices)')
         require(c.execute("select count(*) from practices where instr(id,':')=0").fetchone()[0]<2000,429)
         session=(uid(),-1);new=secrets.token_urlsafe(32)
@@ -872,14 +1226,19 @@ def transact(c,token,m):
     require(row,401)
     rev,body=row;d=json.loads(body);d.setdefault('integrations',integration_defaults())
     for integration_key,integration_item in d['integrations'].items():
-        integration_item.setdefault('runtime',provider_public_status(integration_key))
+        integration_item['runtime']=provider_public_status('meetone' if integration_key=='video' else integration_key)
     role=number(m.get('role',0),2) if scope==-1 else scope
+    if role==1 and op!='logout':require(not doctor_blocked(d),403)
     if scope==3:
         require(d['flow'].get('staff')==2 and op in ('start','join','poll','logout'),403)
         if op!='logout':
             if op=='poll' and m.get('rev')==rev:return dict(same=True),None
             agenda=[{k:v[k] for k in ('day','time','state')} for v in d['visits'] if v['state']<4]
             return dict(data=dict(visits=agenda,flow={},events=[]),role=3,owner=False,rev=rev),new
+    if role==2 and op in ('start','join'):
+        pending=c.execute("select distinct operation from integration_outbox where practice=? and status!='succeeded'",(pid,)).fetchall()
+        for key,adapter in zip(d['integrations'],adapters):
+            if (adapter.operation,) in pending:reconcile_outbox(c,pid,d,key,now)
     if op in ('start','poll'):
         changed=False
         for visit in d['visits']:
@@ -895,9 +1254,11 @@ def transact(c,token,m):
                 age=now-visit.get('created',now)
                 if age>=600:
                     visit.update(state=5,timedOut=True)
+                    visit.setdefault('timeline',[]).append([5,visit['created']+600])
                     changed=True
                 elif age>=120 and not visit.get('rerouted'):
-                    visit.update(alt=not visit.get('alt'),rerouted=True)
+                    visit.update(alt=not visit.get('alt'),rerouted=True,assignedAt=visit['created']+120)
+                    visit.setdefault('assignmentHistory',[]).append(dict(reason='timeout',at=visit['assignedAt']))
                     changed=True
         if changed:
             rev+=1
@@ -917,7 +1278,7 @@ def transact(c,token,m):
             c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
             c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,'register',''))
             return dict(name=name,password=password,recovery=recovery,
-                        data=project(d,role),role=role,owner=scope==-1,rev=rev),None
+                        data=project(d,role),role=role,owner=scope==-1,rev=rev,draftScope=digest("draft:"+pid)[:20]),None
         if op=='removeDevice':
             require(scope==-1,403)
             require(c.execute('delete from sessions where practice=? and role=0 and substr(token,1,16)=?',(pid,m['device'])).rowcount==1,404)
@@ -938,6 +1299,7 @@ def transact(c,token,m):
         v=next((v for v in d['visits'] if v['uid']==m['uid']),None)
         if role==0 and v and v.get('child'):require(d['flow'].get('guardian')==2,403)
         require(v and v['state']==3 and v.get('checked') and not v.get('async'),403)
+        require(not doctor_blocked(d) and d['flow'].get('licence',now+1)>now,403)
         require(d['flow'].get('interrupted')!=2 and d.get('jobs',{}).get('9',{}).get('status','success')=='success',409)
         if m.get('audioOnly'):require(d['flow'].get('audioPolicy',1)==1,403)
         key=pid+':'+v['uid']
@@ -968,7 +1330,7 @@ def transact(c,token,m):
         return dict(closed=True),None
     if op=='endExample':
         require(scope==-1 and 'example' in d,403)
-        for table in ('sessions','invites','events','receipts','codes','downloads','deliveries','integration_outbox','integration_webhook_receipts'):
+        for table in ('sessions','invites','events','receipts','request_bindings','codes','downloads','deliveries','integration_outbox','integration_attempts','integration_webhook_receipts'):
             c.execute('delete from '+table+' where practice=?',(pid,))
         c.execute('delete from practices where id=?',(pid,))
         return dict(closed=True),None
@@ -1024,7 +1386,14 @@ def transact(c,token,m):
     if op=='poll' and m.get('rev')==rev:return dict(same=True),None
     if op not in ('start','join','poll'):
         rid=m['rid'];require(type(rid) is str and 16<=len(rid)<=64)
+        # A retry can carry a newer revision, but cannot change actor or intent.
+        # Store only a digest. Original receipts predating bindings remain immutable.
+        identity={k:v for k,v in m.items() if k not in ('rev','rid','role','exampleToken')}
+        fingerprint=digest(json.dumps([role,identity],sort_keys=True,separators=(',',':'),allow_nan=False))
+        bound=c.execute('select fingerprint from request_bindings where practice=? and rid=?',(pid,rid)).fetchone()
+        if bound:require(secrets.compare_digest(bound[0],fingerprint),409)
         if not c.execute('select 1 from receipts where practice=? and rid=?',(pid,rid)).fetchone():
+            if not bound:c.execute('insert into request_bindings values(?,?,?)',(pid,rid,fingerprint))
             if rev!=m['rev']:
                 # Concurrent chat cannot invalidate an otherwise unchanged encounter.
                 require(op in ('message','transition','release') and type(m['rev']) is int and 0<=m['rev']<rev,409)
@@ -1035,6 +1404,7 @@ def transact(c,token,m):
                 c.execute('delete from sessions where practice=? and role>=0',(pid,))
                 c.execute('delete from invites where practice=?',(pid,))
                 if op=='reset':
+                    c.execute('delete from media where substr(room,1,?)=?',(len(pid)+1,pid+':'))
                     account=d.get('account')
                     d=fixture(d['example']) if 'example' in d else fresh()
                     if account:
@@ -1045,16 +1415,27 @@ def transact(c,token,m):
                 previous=c.execute("select state from deliveries where practice=? and rid=? and state!='success'",(pid,rid)).fetchone()
                 if previous:return dict(failure=dict(pending=425,rejected=424,error=502,timeout=504)[previous[0]]),None
                 vid,failure=dispatch(c,pid,d,role,m,now)
-                if failure:return dict(failure=failure),None
+                if failure:
+                    for index,entry in enumerate(INTEGRATION_CATALOG):
+                        if c.execute("select 1 from deliveries where practice=? and rid=? and service=? and state!='success'",(pid,rid,index+1)).fetchone():
+                            reconcile_outbox(c,pid,d,entry[0],now)
+                    rev+=1
+                    c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
+                    c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,'delivery_failure',''))
+                    return dict(failure=failure),None
+            if doctor_blocked(d):
+                c.execute('delete from media where substr(room,1,?)=?',(len(pid)+1,pid+':'))
+                c.execute('delete from sessions where practice=? and role=1',(pid,))
+                c.execute('delete from invites where practice=? and role=1',(pid,))
             if op=='setting' and m.get('key')=='staff' and m['value']==3:
                 c.execute('delete from sessions where practice=? and role=3',(pid,))
                 c.execute('delete from invites where practice=? and role=3',(pid,))
             rev+=1
-            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',finance='Finanzvorgang',clinical='Klinischer Vorgang',org='Organisation',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt',integration='Integration') .get(op,op)]+d['events'])[:60]
+            d['events']=([dt.datetime.now(zone).strftime('%H:%M')+' · '+['Patientin','Arzt','Verwaltung'][role]+' · '+dict(intakeDraft='Anfrage gespeichert',discardIntake='Anfrage verworfen',encounterDraft='Entwurf gespeichert',cancelRoute='Lieferung storniert',attachment='Anhang geprüft',provider='Schnittstelle',case='Vorgang',claim='Abrechnung',finance='Finanzvorgang',clinical='Klinischer Vorgang',org='Organisation',schedule='Dienstplan',book='Buchung',setting='Einstellung',message='Nachricht',transition='Terminstatus',payment='Zahlung',release='Freigabe',handoff='Übertragung',verify='Identität',requeue='Zuweisung',correct='Korrektur',revoke='Widerruf',profile='Profil',availability='Verfügbarkeit',redeem='Einlösung',reset='Neustart',disconnect='Geräte getrennt',integration='Integration') .get(op,op)]+d['events'])[:60]
             c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,op,vid))
             c.execute('insert into receipts values(?,?)',(pid,rid))
             c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
-    return dict(data=project(d,role),role=role,owner=scope==-1,rev=rev),new
+    return dict(data=project(d,role),role=role,owner=scope==-1,rev=rev,draftScope=digest('draft:'+pid)[:20]),new
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_POST(self):
@@ -1062,13 +1443,13 @@ class Handler(BaseHTTPRequestHandler):
             require(self.path=='/api' and self.headers.get('Origin')==os.environ['TP_ORIGIN'] and self.headers.get_content_type()=='application/json',403)
             length=int(self.headers.get('Content-Length',0));require(0<length<=40000,413)
             cookie=SimpleCookie(self.headers.get('Cookie','')).get('__Host-tp')
-            m=json.loads(self.rfile.read(length));require(type(m) is dict)
+            m=json.loads(self.rfile.read(length),parse_constant=reject_constant);require(type(m) is dict)
             with closing(sqlite3.connect(DB)) as c, c:
                 c.execute('begin immediate')
                 result,new=(example_session if 'exampleToken' in m else transact)(c,cookie.value if cookie else '',m)
             status=result.pop("failure",200)
         except Reject as e:result,new,status={},None,e.args[0]
-        except (ValueError,TypeError,KeyError,RecursionError):result,new,status={},None,400
+        except (ValueError,TypeError,KeyError,RecursionError,AttributeError,OverflowError):result,new,status={},None,400
         except sqlite3.Error:result,new,status={},None,503
         body=json.dumps(result).encode()
         self.send_response(status)

@@ -12,6 +12,8 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -77,6 +79,11 @@ class ProviderConfig:
         normalized = "".join(ch if ch.isalnum() else "_" for ch in key.upper())
         prefix = f"TP_PROVIDER_{normalized}_"
         environment = values.get("TP_ENV", "synthetic").strip().lower() or "synthetic"
+        # Prefer dedicated sandbox/production namespaces. Never inherit a
+        # different environment's token if a namespace is partially populated.
+        scoped = f"TP_{environment.upper()}_PROVIDER_{normalized}_"
+        if any(name.startswith(scoped) for name in values):
+            prefix = scoped
         base_url = values.get(prefix + "BASE_URL", "").strip() or None
         token = values.get(prefix + "TOKEN", "").strip() or None
         secret = values.get(prefix + "WEBHOOK_SECRET", "").strip() or None
@@ -84,18 +91,31 @@ class ProviderConfig:
         if environment not in {"synthetic", "sandbox", "production", "live"}:
             raise ConfigurationError("TP_ENV must be synthetic, sandbox, production or live")
         if base_url:
-            parsed = urllib.parse.urlparse(base_url)
+            try:
+                parsed = urllib.parse.urlparse(base_url)
+                port = parsed.port
+            except ValueError as exc:
+                raise ConfigurationError("Invalid provider origin") from exc
             if (
                 parsed.scheme not in {"https", "http"}
-                or not parsed.netloc
+                or not parsed.hostname
+                or parsed.params or any(ch.isspace() for ch in base_url)
+                or "\\" in base_url or ".." in parsed.path.split("/")
                 or parsed.query
                 or parsed.fragment
                 or parsed.username
                 or parsed.password
             ):
                 raise ConfigurationError("Provider base URL must be an absolute HTTP(S) URL")
-            if environment in {"production", "live"} and parsed.scheme != "https":
-                raise ConfigurationError("Production providers require HTTPS")
+            if (environment != "synthetic" or token or secret) and parsed.scheme != "https":
+                raise ConfigurationError("Provider credentials require HTTPS")
+            if key.lower() == "meetone":
+                if not tenant or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", tenant):
+                    raise ConfigurationError("MeetOne requires the tenant subdomain")
+                if parsed.hostname != tenant + ".meetone.io" or port not in (443,None) or parsed.path not in ("","/"):
+                    raise ConfigurationError("MeetOne tenant mismatch")
+            if key.lower()=="fcm" and base_url.rstrip("/")!="https://fcm.googleapis.com":
+                raise ConfigurationError("Unexpected FCM origin")
         if environment in {"production", "live"} and not tenant:
             raise ConfigurationError("Production providers require an explicit tenant")
         return cls(key, environment, base_url, token, secret, tenant)
@@ -128,7 +148,11 @@ class ProviderConfig:
 
 
 def provider_public_status(key: str, env: Mapping[str, str] | None = None) -> dict[str, Any]:
-    return ProviderConfig.from_env(key, env).public_status()
+    try:
+        return ProviderConfig.from_env(key, env).public_status()
+    except ConfigurationError:
+        return dict(environment="invalid", configured=False, webhookConfigured=False,
+                    transport="unavailable", tenantConfigured=False)
 
 
 def idempotency_key(provider: str, operation: str, request_id: str) -> str:
@@ -144,7 +168,10 @@ def validate_json_payload(payload: Any, *, required: tuple[str, ...] = (), max_b
     for field in required:
         if field not in payload:
             raise IntegrationRuntimeError(f"Provider payload is missing {field}")
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise IntegrationRuntimeError("Invalid JSON value") from exc
     if len(encoded) > max_bytes:
         raise IntegrationRuntimeError("Provider payload exceeds the configured limit")
     return payload
@@ -167,7 +194,8 @@ def verify_webhook_signature(
     can be rejected once it has been consumed by a durable receipt store.
     """
 
-    if not timestamp or not signature or not secret:
+    if (not isinstance(timestamp,str) or not re.fullmatch(r"[0-9]{1,12}",timestamp)
+            or not isinstance(signature,str) or not signature.isascii() or not secret):
         raise WebhookVerificationError("Webhook signature fields are incomplete")
     try:
         sent_at = int(timestamp)
@@ -186,7 +214,7 @@ def verify_webhook_signature(
 
 
 def classify_http_failure(status: int, headers: Mapping[str, str] | None = None) -> ProviderResponseError:
-    headers = headers or {}
+    headers = {k.title():v for k,v in (headers or {}).items()}
     retry_after = None
     try:
         if headers.get("Retry-After"):
@@ -195,6 +223,29 @@ def classify_http_failure(status: int, headers: Mapping[str, str] | None = None)
         retry_after = None
     retryable = status == 429 or status >= 500
     return ProviderResponseError(status, f"Provider returned HTTP {status}", retryable=retryable, retry_after=retry_after)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+@dataclass(frozen=True)
+class SandboxApproval:
+    """Server-side scope supplied by a reviewed sandbox launcher, never by the UI."""
+    provider: str
+    tenant: str
+    origin: str
+    operations: frozenset[str]
+    expires_at: int
+    evidence: str
+
+    def check(self, config, operation):
+        if (os.getenv("TP_MODE") != "sandbox" or config.environment != "sandbox"
+                or config.key != self.provider or not self.tenant or self.tenant != config.tenant
+                or self.origin != config.base_url or not self.origin.startswith("https://")
+                or not self.evidence.strip() or operation not in self.operations or time.time() >= self.expires_at):
+            raise ConfigurationError("Sandbox operation is not approved")
 
 
 class ProviderClient:
@@ -210,56 +261,93 @@ class ProviderClient:
         *,
         timeout: float = 10.0,
         policy: RetryPolicy | None = None,
+        approval: SandboxApproval | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        token_source: Callable[[], str] | None = None,
         transport: Callable[..., tuple[int, Mapping[str, str], bytes]] | None = None,
     ):
+        self.approval = approval
+        self.sleep = sleep
+        self.token_source = token_source
+        self.network = transport is None
         self.config = config
         self.timeout = timeout
         self.policy = policy or RetryPolicy()
-        self.transport = transport or self._urllib_transport
+        self.transport = self._urllib_transport if self.network else transport
+        if not math.isfinite(timeout) or not 0 < timeout <= 60 or not 1 <= self.policy.max_attempts <= 10:
+            raise ConfigurationError("Invalid request limits")
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None, *, idempotency: str | None = None) -> Any:
-        if not self.config.configured:
+    def request(self, method: str, path: str, payload: dict[str, Any] | None = None, *, idempotency: str | None = None,
+                operation: str = "", include_headers: bool = False, retry_write: bool = True) -> Any:
+        if not self.config.base_url or not (self.config.token or self.token_source):
             raise ConfigurationError("Provider credentials are not configured")
         parsed = urllib.parse.urlparse(path)
-        if parsed.scheme or parsed.netloc or not path.startswith("/"):
+        method=method.upper()
+        if method not in {"GET","POST","PUT","PATCH","DELETE"}:
+            raise IntegrationRuntimeError("Invalid method")
+        if (parsed.scheme or parsed.netloc or not path.startswith("/") or path.startswith("//")
+                or parsed.fragment or "\\" in path or ".." in urllib.parse.unquote(parsed.path).split("/")
+                or any(c.isspace() for c in path)):
+
             raise IntegrationRuntimeError("Provider path must be relative")
         if method.upper() in {"POST", "PATCH"} and not idempotency:
             raise IntegrationRuntimeError("Writes require an idempotency key")
+        if payload is not None: validate_json_payload(payload)
+        if idempotency and not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", idempotency):
+            raise IntegrationRuntimeError("Invalid request key")
+        safe_retry = method=="GET" or (retry_write and (method in {"PUT","DELETE"} or bool(idempotency)))
         attempts = 0
         while True:
             attempts += 1
+            if self.network:
+                if not self.approval or not operation:
+                    raise ConfigurationError("Provider transport is disabled")
+                self.approval.check(self.config,operation)
             try:
                 status, headers, body = self.transport(method.upper(), self.config.base_url.rstrip("/") + path, payload, idempotency, self.timeout)
             except (TimeoutError, urllib.error.URLError) as exc:
-                if attempts < self.policy.max_attempts and method.upper() in {"GET", "PUT", "DELETE"}:
+                if attempts < self.policy.max_attempts and method in {"GET","PUT","DELETE"} and safe_retry:
+                    self.sleep(self.policy.delay(attempts))
                     continue
                 raise ProviderResponseError(599, "Provider transport failed", retryable=True) from exc
             if status < 200 or status >= 300:
                 failure = classify_http_failure(status, headers)
-                can_retry = failure.retryable and attempts < self.policy.max_attempts and (method.upper() in {"GET", "PUT", "DELETE"} or idempotency)
-                if can_retry:
+                can_retry = failure.retryable and attempts < self.policy.max_attempts and safe_retry
+                if can_retry and (failure.retry_after or 0)<=self.policy.max_seconds:
+                    self.sleep(self.policy.delay(attempts, failure.retry_after))
                     continue
                 raise failure
-            if not body:
-                return None
+            if len(body)>1_048_576:
+                raise ProviderResponseError(status,"Response too large")
             try:
-                return json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                result=json.loads(body.decode("utf-8"), parse_constant=reject_constant) if body else None
+                if include_headers:
+                    return result,{k.lower():v for k,v in headers.items() if k.lower() in {"link","etag","last-modified"}}
+                return result
+            except (ValueError,RecursionError) as exc:
                 raise ProviderResponseError(status, "Provider returned invalid JSON") from exc
 
     def _urllib_transport(self, method: str, url: str, payload: dict[str, Any] | None, key: str | None, timeout: float):
         body = None if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        headers = {"Accept": "application/json", "Authorization": "Bearer " + str(self.config.token)}
+        token=self.token_source() if self.token_source else self.config.token
+        if not token or not token.isascii() or not token.isprintable() or " " in token:
+            raise ConfigurationError("Invalid access token")
+        headers = {"Accept": "application/fhir+json" if self.config.key=="fhir" else "application/json",
+                   "Authorization": "Bearer " + token}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if key:
+        if key and self.config.key not in {"meetone","fcm"}:
             headers["Idempotency-Key"] = key
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return response.status, dict(response.headers.items()), response.read()
+            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+                return response.status, dict(response.headers.items()), response.read(1_048_577)
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers.items()), exc.read()
+            with exc: return exc.code, dict(exc.headers.items()), b""
+
+
+def reject_constant(_):
+    raise ValueError("Invalid JSON constant")
 
 
 def meetone_room_contract(room: Mapping[str, Any]) -> dict[str, Any]:
@@ -268,6 +356,6 @@ def meetone_room_contract(room: Mapping[str, Any]) -> dict[str, Any]:
     validate_json_payload(room, required=("public_id", "status"))
     if not isinstance(room.get("public_id"), str) or not room["public_id"]:
         raise IntegrationRuntimeError("MeetOne room public_id is required")
-    if room.get("status") not in {"active", "closed"}:
+    if room.get("status") not in {"active", "started", "ended", "closed"}:
         raise IntegrationRuntimeError("MeetOne room status is unsupported")
     return {"public_id": room["public_id"], "status": room["status"]}

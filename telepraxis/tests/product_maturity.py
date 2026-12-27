@@ -9,6 +9,9 @@ def run(url):
         for width in (320,390,768,1280):
             page=browser.new_page(viewport={'width':width,'height':900},reduced_motion='reduce')
             page.goto(url);page.locator('nav').wait_for();wait_until(page,'!busy')
+            page.evaluate("document.fonts.ready")
+            assert page.evaluate("Array.from(document.fonts).some(f=>f.family.includes('Manrope')&&f.status==='loaded')")
+            assert page.locator('.integration-card').count()==0
             page.locator('header select').select_option('2')
             wait_until(page,'!busy && role===2')
             page.get_by_text('System',exact=True).click();wait_until(page,'!busy')

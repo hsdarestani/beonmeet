@@ -17,7 +17,7 @@ jobs:
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/icon-192.png,telepraxis/icon-512.png,telepraxis/server.py,telepraxis/integration_runtime.py,telepraxis/telepraxis.service,telepraxis/revision.json
+          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/icon-192.png,telepraxis/icon-512.png,telepraxis/server.py,telepraxis/integration_runtime.py,telepraxis/provider_contracts.py,telepraxis/manrope.woff2,telepraxis/Manrope-LICENSE.txt,telepraxis/telepraxis.service,telepraxis/revision.json
           target: /var/www/telepraxis-release
       - uses: appleboy/ssh-action@v1
         with:
@@ -30,20 +30,23 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="4f1763e086d9b23436faaf62a5f77da264099afe", "Wrong Telepraxis source revision"' "$src"
+            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="d9a4ceec66130918c8a93bca80fe0f79581fb591", "Wrong Telepraxis source revision"' "$src"
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
+            echo "843f414412da5e78aab78bb3a47e17fa815d0cab5f32b8321c1c7c1969416495  $stage/revision.json" | sha256sum -c -
             python3 -c 'import hashlib,json,pathlib,sys; p=pathlib.Path(sys.argv[1]); m=json.loads((p/"revision.json").read_text()); assert all(hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()==h for name,h in m["deploy_blobs"].items() for b in [(p/name).read_bytes()]); print("Verified Telepraxis source revision",m["source_revision"])' "$stage"
             if ! systemctl is-active --quiet "$unit"; then
               test -z "$(ss -H -ltn 'sport = :18746')"
             fi
             python3 -c 'from zoneinfo import ZoneInfo; ZoneInfo("Europe/Berlin"); import sqlite3'
-            python3 -I -m py_compile "$stage/server.py" "$stage/integration_runtime.py"
+            python3 -I -m py_compile "$stage/server.py" "$stage/integration_runtime.py" "$stage/provider_contracts.py"
             python3 -I -B -c 'import runpy,sys; runpy.run_path(sys.argv[1])' "$stage/server.py"
             install -d -m755 "$dest"
             install -m644 "$stage/integration_runtime.py" "$dest/integration_runtime.py"
             cmp "$stage/integration_runtime.py" "$dest/integration_runtime.py"
+            install -m644 "$stage/provider_contracts.py" "$dest/provider_contracts.py"
+            cmp "$stage/provider_contracts.py" "$dest/provider_contracts.py"
             install -m644 "$stage/server.py" "$dest/server.py"
             install -m644 "$stage/telepraxis.service" "/etc/systemd/system/$unit.service"
             cmp "$stage/server.py" "$dest/server.py"
@@ -52,33 +55,35 @@ jobs:
             systemctl enable "$unit"
             systemctl restart "$unit"
             sleep 2
+            systemctl is-active "$unit"
+            python3 -I - <<'CHECK_DB'
+            import sqlite3
+            db = sqlite3.connect("file:/var/lib/telepraxis-presentation/practice.db?mode=ro", uri=True)
+            assert db.execute("pragma quick_check").fetchall() == [("ok",)]
+            tables = {r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+            assert {"practices", "sessions", "accounts", "receipts", "request_bindings", "integration_attempts", "integration_outbox", "integration_webhook_receipts"} <= tables
+            db.close()
+            print("SQLite quick_check and application tables passed")
+            CHECK_DB
             curl -fsS -H 'Origin: https://telepraxis.smarbiz.sbs' -H 'Content-Type: application/json' --data '{"op":"start"}' http://127.0.0.1:18746/api | grep -q '"owner": true'
 
             cp "$cfg" "$cfg.previous"
-            cat > "$cfg" <<'CONFIG'
-            server {
-              listen 80;
-              server_name telepraxis.smarbiz.sbs;
-              root /var/www/telepraxis;
-              location ^~ /.well-known/acme-challenge/ { try_files $uri =404; }
-              location / { return 301 https://telepraxis.smarbiz.sbs$request_uri; }
-            }
-            server {
-              listen 443 ssl;
-              server_name telepraxis.smarbiz.sbs;
-              ssl_certificate /etc/letsencrypt/live/telepraxis.smarbiz.sbs/fullchain.pem;
-              ssl_certificate_key /etc/letsencrypt/live/telepraxis.smarbiz.sbs/privkey.pem;
-              root /var/www/telepraxis;
-              add_header X-Robots-Tag noindex;
-              add_header X-Frame-Options DENY;
-              add_header Cache-Control no-cache;
-              add_header Content-Security-Policy "default-src 'none'; connect-src 'self'; manifest-src 'self'; img-src 'self'; worker-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; frame-ancestors 'none'; base-uri 'none'";
-              location = /api { client_max_body_size 40k; proxy_pass http://127.0.0.1:18746; proxy_read_timeout 10s; }
-              location / { try_files $uri $uri/ =404; }
-            }
-            CONFIG
+            # Keep the installed site's TLS, API and other directives intact.
+            python3 -I - "$cfg" <<'FONT_CSP'
+            import pathlib, sys
+            site = pathlib.Path(sys.argv[1])
+            current = site.read_text()
+            policy, = [line for line in current.splitlines() if line.strip().startswith("add_header Content-Security-Policy ")]
+            marker = "img-src 'self';"
+            assert policy.count(marker) == 1
+            if 'font-src' not in policy:
+                updated = policy.replace(marker, marker + " font-src 'self';")
+                site.write_text(current.replace(policy, updated))
+            else:
+                assert "font-src 'self';" in policy
+            FONT_CSP
             if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
-            install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/icon-192.png" "$stage/icon-512.png" "$stage/manifest.webmanifest" /var/www/telepraxis/
+            install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/icon-192.png" "$stage/icon-512.png" "$stage/manifest.webmanifest" "$stage/manrope.woff2" "$stage/Manrope-LICENSE.txt" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
             install -m644 "$stage/revision.json" /var/www/telepraxis/revision.json
             sleep 2
@@ -88,7 +93,8 @@ jobs:
         run: |
           curl -fsS https://telepraxis.smarbiz.sbs/ | cmp - telepraxis/index.html
           curl -fsS https://telepraxis.smarbiz.sbs/revision.json | cmp - telepraxis/revision.json
-          for f in sw.js manifest.webmanifest icon.svg icon-192.png icon-512.png; do curl -fsS "https://telepraxis.smarbiz.sbs/$f" | cmp - "telepraxis/$f"; done
+          for f in sw.js manifest.webmanifest icon.svg icon-192.png icon-512.png manrope.woff2 Manrope-LICENSE.txt; do curl -fsS "https://telepraxis.smarbiz.sbs/$f" | cmp - "telepraxis/$f"; done
+          curl -fsSI https://telepraxis.smarbiz.sbs/ | grep -i "^content-security-policy:" | grep -F "font-src 'self';"
           cat telepraxis/revision.json
       - name: Check public session
         run: |
@@ -100,6 +106,8 @@ jobs:
           python -m pip install playwright
           python telepraxis/tests/accounts.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/product_maturity.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/drafts_browser.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/pwa.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/public_check.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/views.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/normal_workflows.py https://telepraxis.smarbiz.sbs

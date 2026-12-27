@@ -94,9 +94,15 @@ with sync_playwright() as pw:
   if private:
    el=section('bill0');el.get_by_role('button',name='Mit Karte bezahlen',exact=True).click();check()
    assert p.evaluate('data.visits[0].pay===1')
+   section('bill0')
+   click('Rechnung prüfen lassen')
+   assert p.evaluate("data.finance.disputes[0].status==='open'")
 
  consultation(0,'09:00');consultation(1,'11:30')
  role(2);nav('Finanzen')
+ click('Rechnung ansehen')
+ click('Rechnung bestätigen')
+ assert p.evaluate("data.finance.disputes[0].status==='confirmed'")
  click('Einreichen');click('Ablehnen');click('Einreichen');click('Anerkennen');click('Ausgleichen')
  assert p.evaluate('data.visits[0].claim===4')
  click('Abrechnung abgleichen');assert p.evaluate("data.finance.settlements.at(-1).status==='reconciled'")
@@ -120,5 +126,12 @@ with sync_playwright() as pw:
  assert p.locator('#queue .queueRow').count()==1
  section('org');click('Inhalte veröffentlichen')
  assert p.evaluate('data.org.content.published')
+ role(0)
+ assert p.get_by_text('Testregion · Berlin und Brandenburg',exact=True).is_visible()
+ assert not p.evaluate('!!data.org')
+ p.reload()
+ wait_until(p,'revision>=0&&!busy')
+ assert p.evaluate("data.finance.disputes[0].status==='confirmed' && data.notice.version===1")
+ print('Published regional notice and role-scoped invoice review persisted through reload')
  print('Normal product: profile, accessibility, MFA, PDF upload validation, two payer routes, four document types, pharmacy local/mail, payment, claim retry/reconciliation, CSV, staff, catalogue and audit passed')
  b.close()
