@@ -5,6 +5,19 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from zoneinfo import ZoneInfo
 from contextlib import closing
+# The service runs with python -I. Only trust the installed application
+# directory for sibling modules, never the writable practice database cwd.
+import sys
+if sys.flags.isolated:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from integration_runtime import (
+    RetryPolicy,
+    WebhookVerificationError,
+    idempotency_key,
+    provider_public_status,
+    validate_json_payload,
+    verify_webhook_signature,
+)
 
 DB=os.getenv('TP_DB','practice.db')
 zone=ZoneInfo('Europe/Berlin')
@@ -40,7 +53,8 @@ def integration_defaults():
         id=key,name=name,provider=provider,category=category,purpose=purpose,
         mode='synthetic',status='Synthetic only',enabled=False,configured=False,
         prerequisites=list(prerequisites),lastCheck=None,lastSync=None,
-        health='unknown',lastResult=None,failures=[],history=[]
+        health='unknown',lastResult=None,failures=[],history=[],
+        runtime=provider_public_status(key)
     ) for key,name,provider,category,purpose,prerequisites in INTEGRATION_CATALOG}
 
 def day(n=0):
@@ -59,6 +73,16 @@ def init():
         create table if not exists invites(token text primary key,practice text,role integer,expires integer);
         create table if not exists events(practice text,revision integer,stamp integer,role integer,op text,visit text,primary key(practice,revision));
         create table if not exists receipts(practice text,rid text,primary key(practice,rid));
+        create table if not exists integration_outbox(
+            practice text not null, request_id text not null, provider text not null,
+            operation text not null, payload text not null, status text not null default 'queued',
+            attempts integer not null default 0, available_at integer not null,
+            last_error text, created_at integer not null, updated_at integer not null,
+            primary key(practice,request_id));
+        create table if not exists integration_webhook_receipts(
+            practice text not null, provider text not null, request_id text not null,
+            received_at integer not null, payload_hash text not null,
+            primary key(practice,provider,request_id));
         """)
 class Reject(Exception):pass
 def require(cond,code=422):
@@ -106,6 +130,71 @@ def number(x,limit):
     require(type(x) is int and 0<=x<=limit)
     return x
 def permit(role,*allowed):require(role in allowed,403)
+
+def queue_outbox(c, practice, provider, operation, payload, request_id, now, *, status='queued', attempts=0, error=None):
+    """Persist a provider-neutral delivery without exposing credentials."""
+    payload=validate_json_payload(payload)
+    key=idempotency_key(provider,operation,request_id)
+    body=json.dumps({'idempotencyKey':key,'payload':payload},ensure_ascii=False,separators=(',',':'))
+    c.execute(
+        'insert or ignore into integration_outbox values(?,?,?,?,?,?,?,?,?,?,?)',
+        (practice,key,provider,operation,body,status,attempts,now,error,now,now),
+    )
+    return key
+
+def complete_outbox(c, practice, request_id, now, *, status, attempts=1, error=None):
+    c.execute(
+        'update integration_outbox set status=?,attempts=?,last_error=?,updated_at=? where practice=? and request_id=?',
+        (status,attempts,error,now,practice,request_id),
+    )
+
+def retry_outbox(c, practice, request_id, now, *, retry_after=None, error=None, policy=None):
+    """Schedule a bounded retry or move an exhausted delivery to dead letter."""
+    policy=policy or RetryPolicy()
+    row=c.execute(
+        'select attempts from integration_outbox where practice=? and request_id=?',
+        (practice,request_id),
+    ).fetchone()
+    require(row is not None,404)
+    attempts=int(row[0])+1
+    exhausted=attempts>=policy.max_attempts
+    status='dead_letter' if exhausted else 'queued'
+    available=now if exhausted else now+policy.delay(attempts,retry_after)
+    c.execute(
+        'update integration_outbox set status=?,attempts=?,available_at=?,last_error=?,updated_at=? where practice=? and request_id=?',
+        (status,attempts,available,error,now,practice,request_id),
+    )
+    return status
+
+def process_integration_webhook(c, practice, provider, request_id, timestamp, signature, raw_body, secret, now=None):
+    """Verify and durably enqueue one provider webhook event.
+
+    Routing to a real tenant is intentionally outside this synthetic server.
+    The function is reusable by the protected provider endpoint once that
+    tenant and callback contract are supplied.
+    """
+    now=int(time.time()) if now is None else int(now)
+    seen={row[0] for row in c.execute(
+        'select request_id from integration_webhook_receipts where practice=? and provider=?',
+        (practice,provider),
+    )}
+    verify_webhook_signature(
+        raw_body,timestamp,signature,secret,request_id=request_id,seen_request_ids=seen,now=now,
+    )
+    try:
+        payload=json.loads(raw_body)
+    except (TypeError,ValueError) as exc:
+        raise WebhookVerificationError('Webhook body is not valid JSON') from exc
+    validate_json_payload(payload)
+    body_hash=hashlib.sha256(raw_body).hexdigest()
+    c.execute(
+        'insert into integration_webhook_receipts values(?,?,?,?,?)',
+        (practice,provider,request_id,now,body_hash),
+    )
+    outbox_request=f'webhook:{provider}:{request_id}'
+    queue_outbox(c,practice,provider,'webhook.event',
+                 {'requestId':request_id,'payload':payload},outbox_request,now)
+    return {'accepted':True,'duplicate':False,'requestId':request_id}
 # Roles: 0 patient, 1 physician, 2 practice operations.
 # Each tuple defines an ordered chain of decisions with a fixed set of choices.
 routes={
@@ -566,7 +655,7 @@ def project(d,r):
         elif r==1: out['finance']={k:v for k,v in out['finance'].items() if k in ('prices','eligibility','settlements')}
     if r!=0:
         out['flow'].pop('attachment',None)
-        for key in ('contact','aliases','identifier','primaryId'):out.pop(key,None)
+        for key in ('account','contact','aliases','identifier','primaryId'):out.pop(key,None)
     if r==2:
         out['org']=json.loads(json.dumps(d.get('org',{})))
         out.pop('ins',None)
@@ -724,10 +813,18 @@ def dispatch(c,pid,d,role,m,now):
                    11:m.get('value')==3,12:m['op']=='case',13:m.get('route')==1,
                    14:m.get('choice')==1,16:m.get('choice')==1,17:m.get('choice')==1}
         payload={adapter.field:adapter.values[int(alternate.get(service,False))]}
+        outbox_request=queue_outbox(
+            c,pid,str(adapter.operation).lower(),adapter.operation,payload,
+            f'{m["rid"]}:{service}',now,
+        )
         result=adapter.execute(payload,status,{},m['rid'],now)
         # Keep identifiers and typed synthetic responses only, never SDP or messages.
         c.execute('insert into deliveries values(?,?,?,?,?,?,?,?,?)',
                   (pid,m['rid'],service,now,role,m['op'],vid,status,json.dumps(result['history'][0])))
+        complete_outbox(
+            c,pid,outbox_request,now,status='succeeded' if status=='success' else 'failed',
+            attempts=1,error=None if status=='success' else status,
+        )
         if status!='success':
             return None,dict(pending=425,rejected=424,error=502,timeout=504)[status]
     if m['op'] in ('release','correct'):
@@ -763,7 +860,7 @@ def transact(c,token,m):
     elif op=='start' and not session:
         for table in ('sessions','invites','practices'):
             c.execute('delete from '+table+' where expires<=?',(now,))
-        for table in ('events','receipts','codes','downloads','deliveries','accounts'):
+        for table in ('events','receipts','codes','downloads','deliveries','integration_outbox','integration_webhook_receipts','accounts'):
             c.execute('delete from '+table+' where practice not in(select id from practices)')
         require(c.execute("select count(*) from practices where instr(id,':')=0").fetchone()[0]<2000,429)
         session=(uid(),-1);new=secrets.token_urlsafe(32)
@@ -773,7 +870,10 @@ def transact(c,token,m):
     if new:c.execute('insert into sessions values(?,?,?,(select expires from practices where id=?))',(digest(new),pid,scope,pid))
     row=c.execute('select revision,body from practices where id=? and expires>?',(pid,now)).fetchone()
     require(row,401)
-    rev,body=row;d=json.loads(body);d.setdefault('integrations',integration_defaults());role=number(m.get('role',0),2) if scope==-1 else scope
+    rev,body=row;d=json.loads(body);d.setdefault('integrations',integration_defaults())
+    for integration_key,integration_item in d['integrations'].items():
+        integration_item.setdefault('runtime',provider_public_status(integration_key))
+    role=number(m.get('role',0),2) if scope==-1 else scope
     if scope==3:
         require(d['flow'].get('staff')==2 and op in ('start','join','poll','logout'),403)
         if op!='logout':
@@ -812,7 +912,12 @@ def transact(c,token,m):
             require(not c.execute('select 1 from accounts where practice=?',(pid,)).fetchone(),409)
             name='Demo'+uid()[:12];password=secrets.token_urlsafe(18);recovery=secrets.token_urlsafe(24)
             c.execute('insert into accounts values(?,?,?,?)',(pid,name,digest(password),digest(recovery)))
-            return dict(name=name,password=password,recovery=recovery),None
+            d['account']=dict(status='active',method='synthetic-code',verifiedAt=now,identifier=name)
+            rev+=1
+            c.execute('update practices set revision=?,body=? where id=?',(rev,json.dumps(d),pid))
+            c.execute('insert into events values(?,?,?,?,?,?)',(pid,rev,now,role,'register',''))
+            return dict(name=name,password=password,recovery=recovery,
+                        data=project(d,role),role=role,owner=scope==-1,rev=rev),None
         if op=='removeDevice':
             require(scope==-1,403)
             require(c.execute('delete from sessions where practice=? and role=0 and substr(token,1,16)=?',(pid,m['device'])).rowcount==1,404)
@@ -863,7 +968,7 @@ def transact(c,token,m):
         return dict(closed=True),None
     if op=='endExample':
         require(scope==-1 and 'example' in d,403)
-        for table in ('sessions','invites','events','receipts','codes','downloads','deliveries'):
+        for table in ('sessions','invites','events','receipts','codes','downloads','deliveries','integration_outbox','integration_webhook_receipts'):
             c.execute('delete from '+table+' where practice=?',(pid,))
         c.execute('delete from practices where id=?',(pid,))
         return dict(closed=True),None
@@ -929,7 +1034,12 @@ def transact(c,token,m):
                 require(scope==-1,403)
                 c.execute('delete from sessions where practice=? and role>=0',(pid,))
                 c.execute('delete from invites where practice=?',(pid,))
-                if op=='reset':d=fixture(d['example']) if 'example' in d else fresh()
+                if op=='reset':
+                    account=d.get('account')
+                    d=fixture(d['example']) if 'example' in d else fresh()
+                    if account:
+                        d['account']=account
+                        d['flow']['account']=2
                 vid=''
             else:
                 previous=c.execute("select state from deliveries where practice=? and rid=? and state!='success'",(pid,rid)).fetchone()

@@ -17,7 +17,7 @@ jobs:
           port: 9011
           username: root
           password: ${{ secrets.PASS }}
-          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/server.py,telepraxis/telepraxis.service,telepraxis/revision.json
+          source: telepraxis/index.html,telepraxis/sw.js,telepraxis/manifest.webmanifest,telepraxis/icon.svg,telepraxis/icon-192.png,telepraxis/icon-512.png,telepraxis/server.py,telepraxis/integration_runtime.py,telepraxis/telepraxis.service,telepraxis/revision.json
           target: /var/www/telepraxis-release
       - uses: appleboy/ssh-action@v1
         with:
@@ -30,7 +30,7 @@ jobs:
             d=telepraxis.smarbiz.sbs
             cfg=/etc/nginx/sites-available/$d
             src=/var/www/telepraxis-release/telepraxis/index.html
-            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="489d180ffc8978523dd0a4ff96de00385c6200e9", "Wrong Telepraxis source revision"' "$src"
+            python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\x00"+b).hexdigest()=="4f1763e086d9b23436faaf62a5f77da264099afe", "Wrong Telepraxis source revision"' "$src"
             unit=telepraxis-presentation
             stage=/var/www/telepraxis-release/telepraxis
             dest=/opt/$unit
@@ -39,8 +39,11 @@ jobs:
               test -z "$(ss -H -ltn 'sport = :18746')"
             fi
             python3 -c 'from zoneinfo import ZoneInfo; ZoneInfo("Europe/Berlin"); import sqlite3'
-            python3 -m py_compile "$stage/server.py"
+            python3 -I -m py_compile "$stage/server.py" "$stage/integration_runtime.py"
+            python3 -I -B -c 'import runpy,sys; runpy.run_path(sys.argv[1])' "$stage/server.py"
             install -d -m755 "$dest"
+            install -m644 "$stage/integration_runtime.py" "$dest/integration_runtime.py"
+            cmp "$stage/integration_runtime.py" "$dest/integration_runtime.py"
             install -m644 "$stage/server.py" "$dest/server.py"
             install -m644 "$stage/telepraxis.service" "/etc/systemd/system/$unit.service"
             cmp "$stage/server.py" "$dest/server.py"
@@ -75,7 +78,7 @@ jobs:
             }
             CONFIG
             if ! nginx -t || ! systemctl reload nginx; then cp "$cfg.previous" "$cfg"; exit 1; fi
-            install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/manifest.webmanifest" /var/www/telepraxis/
+            install -m644 "$stage/sw.js" "$stage/icon.svg" "$stage/icon-192.png" "$stage/icon-512.png" "$stage/manifest.webmanifest" /var/www/telepraxis/
             install -m644 "$src" /var/www/telepraxis/index.html
             install -m644 "$stage/revision.json" /var/www/telepraxis/revision.json
             sleep 2
@@ -85,7 +88,7 @@ jobs:
         run: |
           curl -fsS https://telepraxis.smarbiz.sbs/ | cmp - telepraxis/index.html
           curl -fsS https://telepraxis.smarbiz.sbs/revision.json | cmp - telepraxis/revision.json
-          for f in sw.js manifest.webmanifest icon.svg; do curl -fsS "https://telepraxis.smarbiz.sbs/$f" | cmp - "telepraxis/$f"; done
+          for f in sw.js manifest.webmanifest icon.svg icon-192.png icon-512.png; do curl -fsS "https://telepraxis.smarbiz.sbs/$f" | cmp - "telepraxis/$f"; done
           cat telepraxis/revision.json
       - name: Check public session
         run: |
@@ -95,6 +98,8 @@ jobs:
           CHROME: /usr/bin/google-chrome
         run: |
           python -m pip install playwright
+          python telepraxis/tests/accounts.py https://telepraxis.smarbiz.sbs
+          python telepraxis/tests/product_maturity.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/public_check.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/views.py https://telepraxis.smarbiz.sbs
           python telepraxis/tests/normal_workflows.py https://telepraxis.smarbiz.sbs
