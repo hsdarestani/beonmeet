@@ -36,7 +36,9 @@ with sync_playwright() as pw:
  enter(g,name,code);click(g,'Passwort erneuern')
  alias,secret,recovery=credentials(g)
  assert alias==name and recovery!=code and secret!=password
- enter(g,name,secret);click(g,'Anmelden')
+ enter(g,name,secret)
+ with g.expect_navigation(wait_until='domcontentloaded'):
+  click(g,'Anmelden')
  wait_until(g,'!owner && revision>=0 && data.flow.account===2')
  assert g.locator('header select').count()==0
  assert g.evaluate('data.account.identifier')==name
