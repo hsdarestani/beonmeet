@@ -1,0 +1,55 @@
+name: CamCam isolated stream diagnostics
+on:
+  push:
+    branches: [ops/shared-vps-camcam-diagnostics-20261229]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read-only stream and host diagnostics (aggregate only)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            cd /opt/camcam
+            echo "=== Revision and capacity ==="
+            git rev-parse HEAD
+            df -h / | tail -1
+            df -i / | tail -1
+            free -m | grep '^Mem:'
+            echo "=== CamCam containers only ==="
+            docker ps -a --filter name=camcam-shared --format '{{.Names}} {{.Status}}'
+            m=$(docker ps -a --filter name=camcam-shared-mediamtx --format '{{.Names}}' | head -1)
+            test -n "$m"
+            docker inspect -f 'state={{.State.Status}} restart={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$m"
+            echo "=== Published media ports and listeners ==="
+            docker port "$m" || true
+            ss -lntu | awk '$5 ~ /:8189$/ {print $1,$2,$5}'
+            echo "=== Running MediaMTX config, non-sensitive keys ==="
+            docker exec "$m" sh -c 'grep -A 1 -E "^webrtc(AdditionalHosts|ICEServers2):" /mediamtx.yml; grep -E "^webrtc(LocalUDPAddress|LocalTCPAddress|Address):|recordDeleteAfter:" /mediamtx.yml' || true
+            echo "=== Aggregate last 90 minutes of MediaMTX log categories ==="
+            for p in 'no stream|no publisher' 'is publishing|publishing to path' 'is reading|reading from path' 'peer connection established' 'ICE|candidate|deadline exceeded|timeout' 'authentication|unauthorized|authentication failed' 'no space left|disk full' 'closed|destroyed' 'error|ERR'; do
+              n=$(docker logs --since 90m "$m" 2>&1 | grep -Eic "$p" || true)
+              printf '%s: %s\n' "$p" "$n"
+            done
+            echo "=== Aggregate HTTP failures ==="
+            for role in api pet; do
+              c=$(docker ps --filter name="camcam-shared-$role-1" --format '{{.Names}}' | head -1)
+              if [ -n "$c" ]; then
+                for p in 'watch-token.*(401|403|404|500|502|503)' 'heartbeat.*(401|403|404|500|502|503)' 'no space left|disk full' 'error|traceback'; do
+                  n=$(docker logs --since 90m "$c" 2>&1 | grep -Eic "$p" || true)
+                  printf '%s %s: %s\n' "$role" "$p" "$n"
+                done
+              fi
+            done
+            echo "=== Local health ==="
+            curl -fsS --max-time 8 http://127.0.0.1:8117/health
+            echo
