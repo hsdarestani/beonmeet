@@ -110,23 +110,36 @@ jobs:
 
             cert_path=
             key_path=
-            cert_candidates=$( {
-              nginx -T 2>/dev/null | awk '$1 == "ssl_certificate" {gsub(";", "", $2); print $2}'
-              find /etc/letsencrypt/live /etc/nginx/ssl /etc/ssl -type f \
-                \( -name 'fullchain.pem' -o -name 'cert.pem' -o -name '*.crt' \) 2>/dev/null
-            } | sort -u )
-            for cert in $cert_candidates; do
+            cert_pair_tmp=$(mktemp)
+            nginx -T 2>/dev/null | awk '
+              $1 == "ssl_certificate" {gsub(";", "", $2); cert=$2; next}
+              $1 == "ssl_certificate_key" {gsub(";", "", $2); if (cert != "") print cert "|" $2; cert=""}
+            ' > "$cert_pair_tmp"
+            while IFS='|' read -r cert key; do
               [ -f "$cert" ] || continue
-              cert_dir=$(dirname "$cert")
-              for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
-                [ -f "$key" ] || continue
-                if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
-                  cert_path=$cert
-                  key_path=$key
-                  break 2
-                fi
+              [ -f "$key" ] || continue
+              if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
+                cert_path=$cert
+                key_path=$key
+                break
+              fi
+            done < "$cert_pair_tmp"
+            rm -f "$cert_pair_tmp"
+            if [ -z "$cert_path" ]; then
+              for cert in $(find /etc/letsencrypt/live /etc/nginx/ssl /etc/ssl -type f \
+                \( -name 'fullchain.pem' -o -name 'cert.pem' -o -name '*.crt' \) 2>/dev/null | sort -u); do
+                [ -f "$cert" ] || continue
+                cert_dir=$(dirname "$cert")
+                for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
+                  [ -f "$key" ] || continue
+                  if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
+                    cert_path=$cert
+                    key_path=$key
+                    break 2
+                  fi
+                done
               done
-            done
+            fi
             test -n "$cert_path"
             test -n "$key_path"
 
