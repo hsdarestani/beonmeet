@@ -22,38 +22,31 @@ jobs:
           script: |
             set +e
             echo "=== AETHER PREFLIGHT (SANITIZED) ==="
-            if hostname -I | tr ' ' '\n' | grep -Fxq 143.20.60.195; then
-              echo "HOST_IDENTITY=EXPECTED"
-            else
-              echo "HOST_IDENTITY=UNEXPECTED"
-            fi
+            if hostname -I | tr ' ' '\n' | grep -Fxq 143.20.60.195; then echo "HOST_IDENTITY=EXPECTED"; else echo "HOST_IDENTITY=UNEXPECTED"; fi
             echo "=== RESOURCES ==="
             free -h | sed -n '1,3p'
             df -h / | sed -n '1,2p'
             echo "=== LISTENING PORTS ==="
-            ss -lnt | awk 'NR==1 || $4 ~ /:(80|443|4180|9011)$/ {print $1, $4}' | sed -E 's/[^ ]+:([0-9]+)$/PORT=\1/'
+            ss -lntp | awk 'NR==1 || $4 ~ /:(80|443|4180|9011)$/ {print}' | sed -E 's/users:\(\("([^"]+)".*/PROCESS=\1/'
             echo "=== PROXY SERVICES ==="
-            for service in caddy nginx; do
-              printf '%s=' "$service"
-              systemctl is-active "$service" 2>/dev/null || echo inactive
-            done
+            for service in caddy nginx; do printf '%s=' "$service"; systemctl is-active "$service" 2>/dev/null || echo inactive; done
             echo "=== PROXY CONTAINERS ==="
-            docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | awk -F '\t' 'tolower($1) ~ /caddy|nginx/ || tolower($2) ~ /caddy|nginx/ {print "PROXY_CONTAINER=" $1}'
+            docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | awk -F '\t' 'tolower($1) ~ /caddy|nginx/ || tolower($2) ~ /caddy|nginx/ {if (tolower($2) ~ /caddy/) print "PROXY_CONTAINER_KIND=CADDY"; else if (tolower($2) ~ /nginx/) print "PROXY_CONTAINER_KIND=NGINX"; print "PROXY_CONTAINER_BINDINGS=" $1}' | sort -u
             echo "=== ACTIVE PROXY CLASSIFICATION ==="
-            caddy_running=0
-            nginx_running=0
-            docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | awk -F '\t' 'tolower($1) ~ /caddy/ || tolower($2) ~ /caddy/ {found=1} END {exit(found ? 0 : 1)}' && caddy_running=1
-            docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | awk -F '\t' 'tolower($1) ~ /nginx/ || tolower($2) ~ /nginx/ {found=1} END {exit(found ? 0 : 1)}' && nginx_running=1
-            if [ "$caddy_running" -eq 1 ]; then echo "ACTIVE_PROXY=CADDY"; elif [ "$nginx_running" -eq 1 ]; then echo "ACTIVE_PROXY=NGINX"; else echo "ACTIVE_PROXY=UNKNOWN"; fi
+            if ss -lntp 2>/dev/null | grep -qE ':(80|443).*nginx'; then echo "BOUND_PROXY=NGINX"; elif ss -lntp 2>/dev/null | grep -qE ':(80|443).*caddy'; then echo "BOUND_PROXY=CADDY"; else echo "BOUND_PROXY=UNKNOWN"; fi
             echo "=== BEONMEET CADDY ROUTE ==="
             if grep -Fq 'aether.smarbiz.sbs' /opt/beonmeet/Caddyfile 2>/dev/null; then echo "CADDY_AETHER_ROUTE=PRESENT"; else echo "CADDY_AETHER_ROUTE=ABSENT"; fi
             echo "=== NGINX AETHER ROUTE ==="
             if grep -Rqs 'aether.smarbiz.sbs' /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null; then echo "NGINX_AETHER_ROUTE=PRESENT"; else echo "NGINX_AETHER_ROUTE=ABSENT"; fi
+            echo "=== NGINX CERTIFICATE INVENTORY ==="
+            cert_count=0
+            for cert in /etc/letsencrypt/live/*/fullchain.pem /etc/nginx/ssl/*.pem; do
+              [ -f "$cert" ] || continue
+              if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'smarbiz\.sbs|aether\.smarbiz'; then
+                cert_count=$((cert_count + 1))
+              fi
+            done
+            echo "NGINX_MATCHING_CERTIFICATES=$cert_count"
             echo "=== AETHER CONTAINER ==="
-            if docker inspect aether >/dev/null 2>&1; then
-              docker inspect --format 'AETHER_CONTAINER_RUNNING={{.State.Running}} AETHER_CONTAINER_STATUS={{.State.Status}}' aether
-              docker port aether 2>/dev/null | sed -E 's#^.*->#AETHER_BINDING=#'
-            else
-              echo "AETHER_CONTAINER=ABSENT"
-            fi
+            if docker inspect aether >/dev/null 2>&1; then docker inspect --format 'AETHER_CONTAINER_RUNNING={{.State.Running}} AETHER_CONTAINER_STATUS={{.State.Status}}' aether; else echo "AETHER_CONTAINER=ABSENT"; fi
             echo "=== PREFLIGHT END ==="
