@@ -98,7 +98,15 @@ jobs:
             install -d -m 755 /opt/aether
             tar -xzf /tmp/aether-release.tgz -C /opt/aether
             docker compose -f /opt/aether/docker-compose.aether.yml up -d --build
-            curl --fail --silent --show-error --max-time 15 http://127.0.0.1:4180/ >/dev/null
+            ready=0
+            for attempt in $(seq 1 30); do
+              if curl --fail --silent --show-error --max-time 2 http://127.0.0.1:4180/ >/dev/null; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" = 1
 
             cert_path=
             key_path=
