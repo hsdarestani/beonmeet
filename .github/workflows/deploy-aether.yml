@@ -110,10 +110,15 @@ jobs:
 
             cert_path=
             key_path=
-            for cert in $(nginx -T 2>/dev/null | awk '$1 == "ssl_certificate" {gsub(";", "", $2); print $2}' | sort -u); do
+            cert_candidates=$( {
+              nginx -T 2>/dev/null | awk '$1 == "ssl_certificate" {gsub(";", "", $2); print $2}'
+              find /etc/letsencrypt/live /etc/nginx/ssl /etc/ssl -type f \
+                \( -name 'fullchain.pem' -o -name 'cert.pem' -o -name '*.crt' \) 2>/dev/null
+            } | sort -u )
+            for cert in $cert_candidates; do
               [ -f "$cert" ] || continue
-              key_candidates="$(dirname "$cert")/privkey.pem $(dirname "$cert")/privkey.key ${cert%.pem}.key"
-              for key in $key_candidates; do
+              cert_dir=$(dirname "$cert")
+              for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
                 [ -f "$key" ] || continue
                 if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
                   cert_path=$cert
