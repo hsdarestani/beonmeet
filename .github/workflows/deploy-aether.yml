@@ -118,7 +118,7 @@ jobs:
             while IFS='|' read -r cert key; do
               [ -f "$cert" ] || continue
               [ -f "$key" ] || continue
-              if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
+              if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\.sbs'; then
                 cert_path=$cert
                 key_path=$key
                 break
@@ -132,7 +132,7 @@ jobs:
                 cert_dir=$(dirname "$cert")
                 for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
                   [ -f "$key" ] || continue
-                  if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
+                  if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\.sbs'; then
                     cert_path=$cert
                     key_path=$key
                     break 2
