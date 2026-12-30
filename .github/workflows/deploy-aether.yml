@@ -20,7 +20,8 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch'
+    # Manual dispatch is preferred; a commit explicitly marked [deploy-aether] is the guarded push fallback.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[deploy-aether]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
