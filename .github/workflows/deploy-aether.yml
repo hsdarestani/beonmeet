@@ -71,8 +71,15 @@ jobs:
             test "$(systemctl is-active nginx)" = active
 
             stamp=$(date -u +%Y%m%dT%H%M%SZ)
-            nginx_conf=/etc/nginx/conf.d/aether.smarbiz.sbs.conf
-            nginx_backup=/etc/nginx/conf.d/.aether.smarbiz.sbs.before-$stamp
+            if grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/' /etc/nginx/nginx.conf; then
+              nginx_conf=/etc/nginx/sites-enabled/aether.smarbiz.sbs.conf
+            elif grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/conf.d/' /etc/nginx/nginx.conf; then
+              nginx_conf=/etc/nginx/conf.d/aether.smarbiz.sbs.conf
+            else
+              test -d /etc/nginx/sites-enabled
+              nginx_conf=/etc/nginx/sites-enabled/aether.smarbiz.sbs.conf
+            fi
+            nginx_backup="$(dirname "$nginx_conf")/.aether.smarbiz.sbs.before-$stamp"
             if [ -f "$nginx_conf" ]; then
               cp -p "$nginx_conf" "$nginx_backup"
             else
@@ -203,7 +210,9 @@ jobs:
             install -m 644 "$nginx_tmp" "$nginx_conf"
             rm -f "$nginx_tmp"
             nginx -t
+            test "$(nginx -T 2>/dev/null | grep -Fc 'server_name aether.smarbiz.sbs;')" -ge 2
             systemctl reload nginx
+            echo AETHER_NGINX_ROUTE_LOADED
 
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/ >/dev/null
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/models/hand_landmarker.task -o /tmp/aether-hand-landmarker.task
