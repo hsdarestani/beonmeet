@@ -50,7 +50,7 @@ jobs:
           source: aether-release.tgz
           target: /tmp
 
-      - name: Deploy AETHER and reload only its Caddy route
+      - name: Deploy AETHER and reload only the bound Nginx route
         uses: appleboy/ssh-action@v1
         with:
           host: 143.20.60.195
@@ -66,26 +66,31 @@ jobs:
             exec 9>/var/lock/aether-isolated-deploy.lock
             flock -w 600 9
 
-            test -s /opt/beonmeet/.env
-            test -f /opt/beonmeet/docker-compose.yml
-            test -f /opt/beonmeet/Caddyfile
-            test "$(docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml ps --services --filter status=running | grep -x caddy)" = caddy
+            test -f /etc/nginx/nginx.conf
+            test -x "$(command -v nginx)"
+            test "$(systemctl is-active nginx)" = active
 
             stamp=$(date -u +%Y%m%dT%H%M%SZ)
-            caddy_backup="/opt/beonmeet/.aether-caddy-before-$stamp"
-            cp -p /opt/beonmeet/Caddyfile "$caddy_backup"
-            printf '%s\n' "$caddy_backup" > /opt/beonmeet/.aether-caddy-last-backup
-            chmod 600 /opt/beonmeet/.aether-caddy-last-backup
+            nginx_conf=/etc/nginx/conf.d/aether.smarbiz.sbs.conf
+            nginx_backup=/etc/nginx/conf.d/.aether.smarbiz.sbs.before-$stamp
+            if [ -f "$nginx_conf" ]; then
+              cp -p "$nginx_conf" "$nginx_backup"
+            else
+              nginx_backup=
+            fi
+            printf '%s\n' "${nginx_backup:-ABSENT}" > /etc/nginx/.aether-last-backup
+            chmod 600 /etc/nginx/.aether-last-backup
 
             rollback() {
               status=$?
-              if [ -f "$caddy_backup" ]; then
-                cp -p "$caddy_backup" /opt/beonmeet/Caddyfile || true
-                docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true
-                docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true
+              if [ -n "${nginx_backup:-}" ] && [ -f "$nginx_backup" ]; then
+                cp -p "$nginx_backup" "$nginx_conf" || true
+              else
+                rm -f "$nginx_conf" || true
               fi
+              nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
               docker compose -f /opt/aether/docker-compose.aether.yml down >/dev/null 2>&1 || true
-              rm -f /tmp/aether-release.tgz
+              rm -f /tmp/aether-release.tgz /tmp/aether-hand-landmarker.task /tmp/aether-wasm
               exit "$status"
             }
             trap rollback ERR
@@ -95,26 +100,61 @@ jobs:
             docker compose -f /opt/aether/docker-compose.aether.yml up -d --build
             curl --fail --silent --show-error --max-time 15 http://127.0.0.1:4180/ >/dev/null
 
-            if ! grep -Fq 'aether.smarbiz.sbs {' /opt/beonmeet/Caddyfile; then
-              cat >> /opt/beonmeet/Caddyfile <<'EOF'
+            cert_path=
+            key_path=
+            for cert in $(nginx -T 2>/dev/null | awk '$1 == "ssl_certificate" {gsub(";", "", $2); print $2}' | sort -u); do
+              [ -f "$cert" ] || continue
+              key_candidates="$(dirname "$cert")/privkey.pem $(dirname "$cert")/privkey.key ${cert%.pem}.key"
+              for key in $key_candidates; do
+                [ -f "$key" ] || continue
+                if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:[^, ]*smarbiz\\.sbs'; then
+                  cert_path=$cert
+                  key_path=$key
+                  break 2
+                fi
+              done
+            done
+            test -n "$cert_path"
+            test -n "$key_path"
 
-            aether.smarbiz.sbs {
-                encode zstd gzip
-                reverse_proxy 127.0.0.1:4180
+            nginx_tmp="$nginx_conf.tmp"
+            cat > "$nginx_tmp" <<EOF
+            server {
+                listen 80;
+                listen [::]:80;
+                server_name aether.smarbiz.sbs;
+                return 301 https://\$host\$request_uri;
+            }
+
+            server {
+                listen 443 ssl;
+                listen [::]:443 ssl;
+                server_name aether.smarbiz.sbs;
+                ssl_certificate $cert_path;
+                ssl_certificate_key $key_path;
+                location / {
+                    proxy_pass http://127.0.0.1:4180;
+                    proxy_http_version 1.1;
+                    proxy_set_header Host \$host;
+                    proxy_set_header X-Real-IP \$remote_addr;
+                    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+                    proxy_set_header X-Forwarded-Proto https;
+                }
             }
             EOF
-            fi
-
-            docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-            docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+            install -m 644 "$nginx_tmp" "$nginx_conf"
+            rm -f "$nginx_tmp"
+            nginx -t
+            systemctl reload nginx
 
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/ >/dev/null
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/models/hand_landmarker.task -o /tmp/aether-hand-landmarker.task
             test "$(stat -c '%s' /tmp/aether-hand-landmarker.task)" = 7819105
             test "$(sha256sum /tmp/aether-hand-landmarker.task | awk '{print $1}')" = fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
-
-            docker compose --env-file /opt/beonmeet/.env -f /opt/beonmeet/docker-compose.yml exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+            curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/wasm/vision_wasm_internal.wasm -o /tmp/aether-wasm
+            test "$(stat -c '%s' /tmp/aether-wasm)" -gt 1000000
+            nginx -t >/dev/null
             docker inspect --format='{{.State.Running}}' aether | grep -Fx true
-            rm -f /tmp/aether-release.tgz /tmp/aether-hand-landmarker.task
+            rm -f /tmp/aether-release.tgz /tmp/aether-hand-landmarker.task /tmp/aether-wasm
             trap - ERR
             echo AETHER_ISOLATED_DEPLOYMENT_VERIFIED
