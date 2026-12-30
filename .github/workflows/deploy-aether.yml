@@ -108,41 +108,71 @@ jobs:
             done
             test "$ready" = 1
 
-            cert_path=
-            key_path=
-            cert_pair_tmp=$(mktemp)
-            nginx -T 2>/dev/null | awk '
-              $1 == "ssl_certificate" {gsub(";", "", $2); cert=$2; next}
-              $1 == "ssl_certificate_key" {gsub(";", "", $2); if (cert != "") print cert "|" $2; cert=""}
-            ' > "$cert_pair_tmp"
-            while IFS='|' read -r cert key; do
-              [ -f "$cert" ] || continue
-              [ -f "$key" ] || continue
-              if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:(aether\.smarbiz\.sbs|\*\.smarbiz\.sbs)'; then
-                cert_path=$cert
-                key_path=$key
-                break
-              fi
-            done < "$cert_pair_tmp"
-            rm -f "$cert_pair_tmp"
-            if [ -z "$cert_path" ]; then
-              for cert in $(find /etc/letsencrypt/live /etc/nginx/ssl /etc/ssl -type f \
-                \( -name 'fullchain.pem' -o -name 'cert.pem' -o -name '*.crt' \) 2>/dev/null | sort -u); do
+            find_aether_certificate() {
+              cert_path=
+              key_path=
+              cert_pair_tmp=$(mktemp)
+              nginx -T 2>/dev/null | awk '
+                $1 == "ssl_certificate" {gsub(";", "", $2); cert=$2; next}
+                $1 == "ssl_certificate_key" {gsub(";", "", $2); if (cert != "") print cert "|" $2; cert=""}
+              ' > "$cert_pair_tmp"
+              while IFS='|' read -r cert key; do
                 [ -f "$cert" ] || continue
-                cert_dir=$(dirname "$cert")
-                for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
-                  [ -f "$key" ] || continue
-                  if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:(aether\.smarbiz\.sbs|\*\.smarbiz\.sbs)'; then
-                    cert_path=$cert
-                    key_path=$key
-                    break 2
-                  fi
+                [ -f "$key" ] || continue
+                if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:(aether\.smarbiz\.sbs|\*\.smarbiz\.sbs)'; then
+                  cert_path=$cert
+                  key_path=$key
+                  break
+                fi
+              done < "$cert_pair_tmp"
+              rm -f "$cert_pair_tmp"
+              if [ -z "$cert_path" ]; then
+                for cert in $(find /etc/letsencrypt/live /etc/nginx/ssl /etc/ssl -type f \
+                  \( -name 'fullchain.pem' -o -name 'cert.pem' -o -name '*.crt' \) 2>/dev/null | sort -u); do
+                  [ -f "$cert" ] || continue
+                  cert_dir=$(dirname "$cert")
+                  for key in "$cert_dir/privkey.pem" "$cert_dir/privkey.key" "$cert_dir/key.pem" "$cert_dir"/*.key; do
+                    [ -f "$key" ] || continue
+                    if openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -Eq 'DNS:(aether\.smarbiz\.sbs|\*\.smarbiz\.sbs)'; then
+                      cert_path=$cert
+                      key_path=$key
+                      break 2
+                    fi
+                  done
                 done
-              done
-            fi
-            test -n "$cert_path"
-            test -n "$key_path"
+              fi
+            }
 
+            find_aether_certificate
+            if [ -z "$cert_path" ] || [ -z "$key_path" ]; then
+              test -x "$(command -v certbot)"
+              acme_root=/opt/aether/acme
+              install -d -m 755 "$acme_root/.well-known/acme-challenge"
+              acme_tmp="$nginx_conf.acme.tmp"
+              cat > "$acme_tmp" <<EOF
+            server {
+                listen 80;
+                listen [::]:80;
+                server_name aether.smarbiz.sbs;
+                location ^~ /.well-known/acme-challenge/ {
+                    root $acme_root;
+                }
+                location / {
+                    return 404;
+                }
+            }
+            EOF
+              install -m 644 "$acme_tmp" "$nginx_conf"
+              rm -f "$acme_tmp"
+              nginx -t
+              systemctl reload nginx
+              certbot certonly --webroot -w "$acme_root" --cert-name aether.smarbiz.sbs \
+                -d aether.smarbiz.sbs --non-interactive --agree-tos \
+                --register-unsafely-without-email --keep-until-expiring
+              find_aether_certificate
+              test -n "$cert_path"
+              test -n "$key_path"
+            fi
             nginx_tmp="$nginx_conf.tmp"
             cat > "$nginx_tmp" <<EOF
             server {
