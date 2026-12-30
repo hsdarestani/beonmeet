@@ -47,6 +47,6 @@ jobs:
               fi
             done
             echo "NGINX_MATCHING_CERTIFICATES=$cert_count"
-            echo "=== AETHER CONTAINER ==="
+            echo "=== SANITIZED CERTIFICATE NAMES ==="\n            for cert in /etc/letsencrypt/live/*/fullchain.pem /etc/nginx/ssl/*.pem /etc/ssl/*.pem /etc/ssl/*.crt; do\n              [ -f "$cert" ] || continue\n              openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -oE "DNS:[^, ]+" | sort -u\n            done | sort -u | sed -E "s/^DNS://g"\n            echo "=== AETHER CONTAINER ==="
             if docker inspect aether >/dev/null 2>&1; then docker inspect --format 'AETHER_CONTAINER_RUNNING={{.State.Running}} AETHER_CONTAINER_STATUS={{.State.Status}}' aether; else echo "AETHER_CONTAINER=ABSENT"; fi
             echo "=== PREFLIGHT END ==="
