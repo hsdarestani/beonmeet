@@ -212,7 +212,9 @@ jobs:
             nginx -t
             test "$(nginx -T 2>/dev/null | grep -Fc 'server_name aether.smarbiz.sbs;')" -ge 2
             systemctl reload nginx
-            echo AETHER_NGINX_ROUTE_LOADED
+            echo "AETHER_NGINX_ROUTE_LOADED CERT_PATH=$cert_path"
+            echo AETHER_SERVED_CERT_SAN
+            printf '\n' | openssl s_client -connect 127.0.0.1:443 -servername aether.smarbiz.sbs 2>/dev/null | openssl x509 -noout -ext subjectAltName -subject
 
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/ >/dev/null
             curl --fail --silent --show-error --max-time 20 --resolve aether.smarbiz.sbs:443:127.0.0.1 https://aether.smarbiz.sbs/models/hand_landmarker.task -o /tmp/aether-hand-landmarker.task
