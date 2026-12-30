@@ -304,6 +304,9 @@ jobs:
                   console.log(await page.locator('.diagnostics').innerText());
                   await page.locator('.status-dot.online').waitFor();
                   await page.waitForFunction(()=>document.querySelector('video')?.currentTime>0);
+                  await page.locator('.panel-kicker').filter({hasText:'CALIBRATION / 01—06'}).waitFor();
+                  await page.getByText('Bring one hand into the camera frame.', {exact:true}).waitFor();
+                  assert.equal(await page.locator('.progress-meta span').nth(1).innerText(),'0/6');
                   await page.getByText('AUDIO ON').click();
                   await page.getByText('AUDIO OFF').click();
                   console.log('Synthetic video playing, model ready, audio toggle passed');
