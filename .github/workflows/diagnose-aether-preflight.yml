@@ -1,0 +1,57 @@
+name: Diagnose AETHER deployment host
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Inspect established BeOnMeet host
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 143.20.60.195
+          port: 9011
+          username: root
+          password: ${{ secrets.PASS }}
+          command_timeout: 5m
+          script: |
+            set +e
+            echo "=== HOST ==="
+            hostname
+            hostname -I
+            uname -a
+            uptime
+            echo "=== RESOURCES ==="
+            free -h
+            df -h /
+            echo "=== LISTENING ==="
+            ss -lntp | sed -n '1,120p'
+            echo "=== SERVICES ==="
+            for service in docker nginx caddy; do
+              printf '%s: ' "$service"
+              systemctl is-active "$service" 2>/dev/null || true
+            done
+            echo "=== DOCKER CONTAINERS ==="
+            docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+            echo "=== BEONMEET COMPOSE ==="
+            docker compose -f /opt/beonmeet/docker-compose.yml ps --all
+            echo "=== BEONMEET SERVICES ==="
+            docker compose -f /opt/beonmeet/docker-compose.yml config --services
+            echo "=== CADDYFILE ==="
+            sed -n '1,240p' /opt/beonmeet/Caddyfile 2>/dev/null || true
+            echo "=== NGINX CONFIG FILES ==="
+            find /etc/nginx -maxdepth 2 -type f -print 2>/dev/null | sort
+            echo "=== NGINX SITE CONTENT ==="
+            for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*; do
+              if [ -f "$f" ]; then
+                echo "--- $f"
+                sed -n '1,180p' "$f"
+              fi
+            done
+            echo "=== ENV KEYS ==="
+            sed -E 's/=.*$/=<redacted>/' /opt/beonmeet/.env 2>/dev/null | sed -n '1,120p'
