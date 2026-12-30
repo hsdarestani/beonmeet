@@ -169,10 +169,12 @@ jobs:
               certbot certonly --webroot -w "$acme_root" --cert-name aether.smarbiz.sbs \
                 -d aether.smarbiz.sbs --non-interactive --agree-tos \
                 --register-unsafely-without-email --keep-until-expiring
-              find_aether_certificate
-              test -n "$cert_path"
-              test -n "$key_path"
+              cert_path=/etc/letsencrypt/live/aether.smarbiz.sbs/fullchain.pem
+              key_path=/etc/letsencrypt/live/aether.smarbiz.sbs/privkey.pem
+              test -f "$cert_path"
+              test -f "$key_path"
             fi
+            echo AETHER_CERTIFICATE_READY
             nginx_tmp="$nginx_conf.tmp"
             cat > "$nginx_tmp" <<EOF
             server {
