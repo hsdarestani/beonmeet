@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   deploy:
-    # Manual dispatch is preferred; a [deploy-aether] commit deploys the current AETHER main branch through this isolated job.
+    # Manual dispatch is preferred; a [deploy-aether] commit deploys the current AETHER main branch through this isolated job.\n    # Recovery release requested by the AETHER functional acceptance review.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[deploy-aether]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
